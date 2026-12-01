@@ -260,11 +260,20 @@ def render_client_conf(iface, peer):
     return "\n".join(L) + "\n"
 
 
-# ---------------------------------------------------------------- process control
+# ---------------------------------------------------------------- process control (local or remote node)
 def _run(cmd, **kw):
     if DRY:
         return subprocess.CompletedProcess(cmd, 0, "", "")
     return subprocess.run(cmd, capture_output=True, text=True, timeout=kw.pop("timeout", 60), **kw)
+
+
+def _node(iface):
+    return iface.get("node") if iface else None
+
+
+def _rpc(iface, op, **args):
+    import nodes
+    return nodes.rpc(_node(iface), op, **args)
 
 
 def conf_path(name):
@@ -272,67 +281,105 @@ def conf_path(name):
 
 
 def write_conf(iface, peers):
+    text = render_server_conf(iface, peers)
+    if _node(iface):
+        _rpc(iface, "write_conf", name=iface["name"], text=text)
+        return
     os.makedirs(CONF_DIR, exist_ok=True)
     path = conf_path(iface["name"])
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
-        f.write(render_server_conf(iface, peers))
+        f.write(text)
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 
 
-def is_up(name):
+def is_up(iface):
+    try:
+        if _node(iface):
+            return bool(_rpc(iface, "is_up", timeout=8, name=iface["name"]))
+    except RuntimeError:
+        return False
     if DRY:
-        return os.path.exists(conf_path(name))
-    return _run(["awg", "show", name]).returncode == 0
+        return os.path.exists(conf_path(iface["name"]))
+    return _run(["awg", "show", iface["name"]]).returncode == 0
 
 
-def up(name):
-    r = _run(["systemctl", "enable", "--now", "awg-quick@" + name], timeout=90)
+def _svc(iface, action):
+    name = iface["name"]
+    try:
+        if _node(iface):
+            r = _rpc(iface, action, name=name)
+            return r["ok"], r["msg"]
+    except RuntimeError as e:
+        return False, str(e)
+    verb = {"up": ["enable", "--now"], "down": ["disable", "--now"], "restart": ["restart"]}[action]
+    r = _run(["systemctl"] + verb + ["awg-quick@" + name], timeout=90)
     return r.returncode == 0, (r.stderr or r.stdout).strip()
 
 
-def down(name):
-    r = _run(["systemctl", "disable", "--now", "awg-quick@" + name], timeout=90)
-    return r.returncode == 0, (r.stderr or r.stdout).strip()
+def up(iface):
+    return _svc(iface, "up")
 
 
-def restart(name):
-    r = _run(["systemctl", "restart", "awg-quick@" + name], timeout=90)
-    return r.returncode == 0, (r.stderr or r.stdout).strip()
+def down(iface):
+    return _svc(iface, "down")
 
 
-def journal(name, n=25):
+def restart(iface):
+    return _svc(iface, "restart")
+
+
+def journal(iface, n=25):
+    try:
+        if _node(iface):
+            return _rpc(iface, "journal", name=iface["name"], n=n)
+    except RuntimeError as e:
+        return str(e)
     if DRY:
         return ""
-    return _run(["journalctl", "-u", "awg-quick@" + name, "-n", str(n), "--no-pager"]).stdout
+    return _run(["journalctl", "-u", "awg-quick@" + iface["name"], "-n", str(n), "--no-pager"]).stdout
 
 
-def syncconf(name):
+def syncconf(iface):
+    try:
+        if _node(iface):
+            r = _rpc(iface, "syncconf", name=iface["name"])
+            return r["ok"], r["msg"]
+    except RuntimeError as e:
+        return False, str(e)
     if DRY:
         return True, ""
-    r = _run(["bash", "-c", 'awg syncconf "$0" <(awg-quick strip "$0")', name])
+    r = _run(["bash", "-c", 'awg syncconf "$0" <(awg-quick strip "$0")', iface["name"]])
     return r.returncode == 0, (r.stderr or r.stdout).strip()
 
 
 def apply(iface, peers):
     """Write config for the interface and hot-apply it if running."""
-    with iface_lock(iface["name"]):
-        write_conf(iface, peers)
-        if is_up(iface["name"]):
-            return syncconf(iface["name"])
+    with iface_lock((iface.get("node_id") or 0, iface["name"])):
+        try:
+            write_conf(iface, peers)
+        except RuntimeError as e:
+            return False, str(e)
+        if is_up(iface):
+            return syncconf(iface)
         return True, "not running"
 
 
-def dump(name):
+def dump(iface):
     """Return {pubkey: dict(rx, tx, handshake, endpoint)}."""
-    if DRY:
-        return {}
-    r = _run(["awg", "show", name, "dump"])
     res = {}
-    if r.returncode != 0:
+    try:
+        if _node(iface):
+            out = _rpc(iface, "dump", timeout=15, name=iface["name"])
+        elif DRY:
+            return res
+        else:
+            r = _run(["awg", "show", iface["name"], "dump"])
+            out = r.stdout if r.returncode == 0 else ""
+    except RuntimeError:
         return res
-    for line in r.stdout.strip().splitlines()[1:]:
+    for line in out.strip().splitlines()[1:]:
         f = line.split("\t")
         if len(f) < 8:
             continue

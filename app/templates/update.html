@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('update_center') }}</h1>
+<div class="card"><div class="grid">
+<div class="stat"><span>{{ t('version') }}</span><b style="font-size:20px">{{ version }}</b></div>
+<div class="stat"><span>commit</span><b style="font-size:16px" class="ltr">{{ cur[:8] or '-' }}</b></div>
+<div class="stat"><span>{{ t('latest') }}</span><b style="font-size:16px" class="ltr">{{ latest[:8] or '-' }}</b></div></div>
+{% if err %}<p class="mut ltr">{{ err }}</p>{% endif %}
+{% if latest_msg %}<p class="mut ltr">{{ latest_msg }}</p>{% endif %}
+<p>{% if uptodate %}<span class="bd active">{{ t('up_to_date') }}</span>{% else %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" data-confirm="{{ t('confirm') }}">{{ t('update_now') }}</button></form>{% endif %}</p>
+<div class="mut" style="font-size:12px">github.com/{{ repo }}</div></div>
+{% if ns %}<div class="card"><h2>{{ t('node_versions') }}</h2><table>{% for n,v in ns %}<tr><td>{{ n }}</td><td>{{ v }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% endblock %}

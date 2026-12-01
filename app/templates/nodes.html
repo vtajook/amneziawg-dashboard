@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('nodes') }}</h1>
+{% for n in rows %}<div class="card"><div class="top"><div><span class="dot {{ 'on' if n.info }}"></span><b>{{ n.name }}</b> <span class="mut ltr">{{ n.url }}</span>
+<div class="mut" style="font-size:12px">{% if n.info %}{{ n.info.hostname }} · {{ n.info.pub_ip }} · v{{ n.info.version }} · load {{ n.info.load|round(2) }}{% else %}{{ t('offline') }}: {{ n.err }}{% endif %} · {{ n.ifaces }} {{ t('interfaces') }}</div></div>
+<div><form method="post" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="toggle"><input type="hidden" name="id" value="{{ n.id }}"><button class="btn s g">{{ t('disable') if n.enabled else t('enable') }}</button></form>
+<form method="post" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="delete"><input type="hidden" name="id" value="{{ n.id }}"><button class="btn s d" data-confirm="{{ t('confirm') }}">{{ t('delete') }}</button></form></div></div></div>
+{% else %}<div class="card mut">{{ t('nodes_empty') }}</div>{% endfor %}
+<div class="card"><h2>＋ {{ t('add_node') }}</h2><div class="mut" style="margin-bottom:8px">{{ t('node_hint') }}</div>
+<pre class="conf" id="nc">bash &lt;(curl -Ls https://raw.githubusercontent.com/vtajook/amneziawg-dashboard/main/install.sh) --node</pre><p><button class="btn s" data-copy="#nc">{{ t('copy') }}</button></p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="add"><div class="row">
+<div><label>{{ t('name') }}</label><input name="name"></div><div><label>{{ t('node_url') }}</label><input name="url" class="ltr" placeholder="1.2.3.4:8787" required></div>
+<div><label>{{ t('node_token') }}</label><input name="token" class="ltr" required></div><div><label>{{ t('fingerprint') }}</label><input name="fingerprint" class="ltr"></div></div>
+<p><button class="btn">{{ t('add') }}</button></p></form></div>
+{% endblock %}

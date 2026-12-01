@@ -11,12 +11,14 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, username TEXT UNIQUE, pw_hash TEXT, role TEXT DEFAULT 'reseller',
   balance INTEGER DEFAULT 0, max_peers INTEGER DEFAULT 0, can_delete INTEGER DEFAULT 0,
-  can_renew INTEGER DEFAULT 1, active INTEGER DEFAULT 1, created INTEGER);
+  can_renew INTEGER DEFAULT 1, active INTEGER DEFAULT 1, created INTEGER,
+  price_month INTEGER DEFAULT 0, price_gb INTEGER DEFAULT 0, price_extra_month INTEGER DEFAULT 0,
+  allowed_ifaces TEXT DEFAULT '', api_key_hash TEXT DEFAULT '', max_tests INTEGER DEFAULT 3, totp_secret TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS interfaces(
   id INTEGER PRIMARY KEY, name TEXT UNIQUE, listen_port INTEGER, address TEXT, endpoint_host TEXT,
   endpoint_port INTEGER, dns TEXT, mtu INTEGER, out_iface TEXT, pub_ip TEXT, extra_ports TEXT,
   private_key TEXT, public_key TEXT, profile TEXT, params TEXT, sig_preset TEXT, sig_value TEXT,
-  enabled INTEGER DEFAULT 1);
+  enabled INTEGER DEFAULT 1, node_id INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS plans(
   id INTEGER PRIMARY KEY, name TEXT, days INTEGER, gb REAL, price INTEGER DEFAULT 0,
   reseller_price INTEGER DEFAULT 0, active INTEGER DEFAULT 1);
@@ -27,11 +29,14 @@ CREATE TABLE IF NOT EXISTS peers(
   start_on_connect INTEGER DEFAULT 0, quota_bytes INTEGER DEFAULT 0, used_rx INTEGER DEFAULT 0,
   used_tx INTEGER DEFAULT 0, last_rx INTEGER DEFAULT 0, last_tx INTEGER DEFAULT 0,
   last_handshake INTEGER DEFAULT 0, last_endpoint TEXT DEFAULT '', endpoint_override TEXT DEFAULT '',
-  flagged INTEGER DEFAULT 0, plan_id INTEGER DEFAULT 0, cfg_type TEXT DEFAULT '');
+  flagged INTEGER DEFAULT 0, plan_id INTEGER DEFAULT 0, cfg_type TEXT DEFAULT '', blocked_until INTEGER DEFAULT 0,
+  strikes INTEGER DEFAULT 0, is_test INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_peers_if ON peers(interface_id);
 CREATE INDEX IF NOT EXISTS idx_peers_owner ON peers(owner_id);
 CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY, name TEXT, key_hash TEXT UNIQUE, created INTEGER, last_used INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts INTEGER, user TEXT, action TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS nodes(id INTEGER PRIMARY KEY, name TEXT, url TEXT, token TEXT, fingerprint TEXT DEFAULT '', enabled INTEGER DEFAULT 1, created INTEGER);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts INTEGER, user TEXT, action TEXT, detail TEXT, peer_id INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS traffic_daily(day TEXT, iface_id INTEGER, rx INTEGER DEFAULT 0, tx INTEGER DEFAULT 0, PRIMARY KEY(day, iface_id));
 CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER, balance_after INTEGER, note TEXT, ts INTEGER);
 """
 
@@ -48,10 +53,18 @@ def conn():
 def init():
     c = conn()
     c.executescript(SCHEMA)
-    try:
-        c.execute("ALTER TABLE peers ADD COLUMN cfg_type TEXT DEFAULT ''")
-    except sqlite3.OperationalError:
-        pass
+    for stmt in ("ALTER TABLE peers ADD COLUMN cfg_type TEXT DEFAULT ''",
+                 "ALTER TABLE interfaces ADD COLUMN node_id INTEGER DEFAULT 0",
+                 "ALTER TABLE peers ADD COLUMN blocked_until INTEGER DEFAULT 0", "ALTER TABLE peers ADD COLUMN strikes INTEGER DEFAULT 0",
+                 "ALTER TABLE peers ADD COLUMN is_test INTEGER DEFAULT 0", "ALTER TABLE audit ADD COLUMN peer_id INTEGER DEFAULT 0",
+                 "ALTER TABLE users ADD COLUMN price_month INTEGER DEFAULT 0", "ALTER TABLE users ADD COLUMN price_gb INTEGER DEFAULT 0",
+                 "ALTER TABLE users ADD COLUMN price_extra_month INTEGER DEFAULT 0", "ALTER TABLE users ADD COLUMN allowed_ifaces TEXT DEFAULT ''",
+                 "ALTER TABLE users ADD COLUMN api_key_hash TEXT DEFAULT ''", "ALTER TABLE users ADD COLUMN max_tests INTEGER DEFAULT 3",
+                 "ALTER TABLE users ADD COLUMN totp_secret TEXT DEFAULT ''"):
+        try:
+            c.execute(stmt)
+        except sqlite3.OperationalError:
+            pass
     c.commit()
     c.close()
 
@@ -96,6 +109,7 @@ def set_setting(key, value):
 def iface_row(r):
     if r:
         r["params"] = json.loads(r["params"] or "{}")
+        r["node"] = q("SELECT * FROM nodes WHERE id=?", (r["node_id"],), one=True) if r.get("node_id") else None
     return r
 
 
@@ -119,5 +133,5 @@ def ledger_add(user_id, amount, note):
     return nb
 
 
-def audit(user, action, detail=""):
-    x("INSERT INTO audit(ts,user,action,detail) VALUES(?,?,?,?)", (int(time.time()), user, action, str(detail)[:300]))
+def audit(user, action, detail="", peer_id=0):
+    x("INSERT INTO audit(ts,user,action,detail,peer_id) VALUES(?,?,?,?,?)", (int(time.time()), user, action, str(detail)[:300], peer_id))

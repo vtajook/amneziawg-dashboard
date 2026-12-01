@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% block body %}
 {% macro act(a, label, cls='g', conf=False) %}<form method="post" action="{{ url_for('peer_do', pid=p.id) }}" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="{{ a }}"><button class="btn s {{ cls }}" {% if conf %}data-confirm="{{ t('confirm') }}"{% endif %}>{{ label }}</button></form>{% endmacro %}
 <div class="top"><h1 style="margin:0"><span class="dot {{ 'on' if p.online }}"></span>{{ p.name }}</h1><a class="btn g s" href="{{ url_for('peers') }}">← {{ t('back') }}</a></div>
-{% if p.flagged %}<div class="flash err">{{ t('flagged_warning') }} {{ act('clearflag', t('clear_flag')) }}</div>{% endif %}
+{% if p.flagged or p.blocked_until > now %}<div class="flash err">{{ t('flagged_warning') }}{% if p.blocked_until > now %} · {{ t('blocked_until') }}: {{ fmt_date(p.blocked_until, True) }}{% endif %}{% if p.strikes %} · {{ t('strikes') }}: {{ p.strikes }}{% endif %} {{ act('clearflag', t('clear_flag')) }}</div>{% endif %}
 <div class="card"><div class="grid">
 <div class="stat"><span>{{ t('status') }}</span><b style="font-size:18px">{{ t(p.state) }}</b></div>
 <div class="stat"><span>{{ t('used') }}</span><b style="font-size:18px" class="ltr">{{ fmt_bytes(p.used) }}</b></div>
@@ -32,8 +32,9 @@
 <label><input type="checkbox" name="no_expire"> {{ t('unlimited') }} ({{ t('expires') }})</label><p><button class="btn">{{ t('save') }}</button></p>{% endif %}</form>
 {% if user.role=='admin' or user.can_renew %}
 <form method="post" action="{{ url_for('peer_do', pid=p.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="renew"><div class="row">
-<div><label>{{ t('plan') }}</label><select name="plan_id">{% if user.role=='admin' %}<option value="">{{ t('none') }}</option>{% endif %}{% for pl in plans %}<option value="{{ pl.id }}">{{ pl.name }}</option>{% endfor %}</select></div>
-{% if user.role=='admin' %}<div><label>{{ t('days') }}</label><input name="days" type="number" value="30"></div><div><label>{{ t('volume_gb') }} (0 = {{ t('unlimited') }}, {{ t('none') }} = keep)</label><input name="gb" type="number" step="any" placeholder="-"></div>{% endif %}</div>
+<div><label>{{ t('plan') }}</label><select name="plan_id">{% if user.role=='admin' or user.price_month or user.price_gb %}<option value="">{{ t('none') }}</option>{% endif %}{% for pl in plans %}<option value="{{ pl.id }}">{{ pl.name }}</option>{% endfor %}</select></div>
+<div><label>{{ t('days') }}</label><input name="days" type="number" value="30"></div><div><label>{{ t('volume_gb') }} (0 = {{ t('unlimited') }}, {{ t('none') }} = keep)</label><input name="gb" type="number" step="any" placeholder="-"></div></div>
 {% if user.role=='admin' %}<label><input type="checkbox" name="reset" checked> {{ t('reset_usage') }}</label>{% endif %}
 <p><button class="btn o">{{ t('renew') }}</button></p></form>{% endif %}</details></div>
+{% if logs %}<div class="card"><h2>{{ t('logs') }}</h2><table>{% for l in logs %}<tr><td>{{ fmt_date(l.ts, True) }}</td><td>{{ l.user }}</td><td>{{ l.action }}</td><td class="mut">{{ l.detail }}</td></tr>{% endfor %}</table></div>{% endif %}
 {% endblock %}

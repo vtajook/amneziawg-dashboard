@@ -8,9 +8,21 @@
 <div class="stat"><span>{{ t('quota') }}</span><b>{{ st.get('quota',0) }}</b></div>
 <div class="stat"><span>{{ t('traffic') }}</span><b style="font-size:20px" class="ltr">{{ fmt_bytes(st.get('traffic',0)) }}</b></div>
 </div>
+{% if tr %}
+<div class="card" style="margin-top:16px"><h2>{{ t('traffic_30d') }}</h2>
+<div class="grid" style="margin-bottom:12px">
+<div class="stat"><span>{{ t('traffic_today') }}</span><b style="font-size:18px" class="ltr">{{ fmt_bytes(tr.today) }}</b></div>
+<div class="stat"><span>{{ t('traffic_yesterday') }}</span><b style="font-size:18px" class="ltr">{{ fmt_bytes(tr.yesterday) }}</b></div>
+<div class="stat"><span>{{ t('traffic_week') }}</span><b style="font-size:18px" class="ltr">{{ fmt_bytes(tr.week) }}</b></div>
+<div class="stat"><span>{{ t('traffic_month') }}</span><b style="font-size:18px" class="ltr">{{ fmt_bytes(tr.month) }}</b></div>
+<div class="stat"><span>{{ t('traffic_total') }}</span><b style="font-size:18px" class="ltr">{{ fmt_bytes(tr.total) }}</b></div></div>
+{% set mx = (tr.series|max) or 1 %}
+<svg viewBox="0 0 300 70" style="width:100%;height:90px;direction:ltr" preserveAspectRatio="none"><defs><linearGradient id="bg1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8b73ff"/><stop offset="1" stop-color="#27d3f0"/></linearGradient></defs>
+{% for v in tr.series %}<rect x="{{ loop.index0*10+1 }}" width="8" y="{{ 68 - (v*66/mx) }}" height="{{ (v*66/mx) + 0.5 }}" rx="2" fill="url(#bg1)"><title>{{ tr.days[loop.index0] }}: {{ fmt_bytes(v) }}</title></rect>{% endfor %}</svg></div>
+{% endif %}
 {% if user.role=='admin' %}
 <div class="card" style="margin-top:16px"><h2>{{ t('interfaces') }}</h2><div class="tw"><table>
-{% for i in ifaces %}<tr><td><span class="dot {{ 'on' if i.up }}"></span><a href="{{ url_for('interface_page', iid=i.id) }}">{{ i.name }}</a></td><td class="ltr">{{ i.address }}</td><td>UDP {{ i.listen_port }}</td><td>{{ t('v_v31') if i.profile=='v31' else t('v_classic') }}</td><td>{{ t('running') if i.up else t('stopped') }}</td></tr>{% endfor %}
+{% for i in ifaces %}<tr><td><span class="dot {{ 'on' if i.up }}"></span>{% if i.node %}<span class="mut">{{ i.node.name }} / </span>{% endif %}<a href="{{ url_for('interface_page', iid=i.id) }}">{{ i.name }}</a></td><td class="ltr">{{ i.address }}</td><td>UDP {{ i.listen_port }}</td><td>{{ t('v_v31') if i.profile=='v31' else t('v_classic') }}</td><td>{{ t('running') if i.up else t('stopped') }}</td></tr>{% endfor %}
 </table></div></div>
 <div class="card"><h2>{{ t('server') }}</h2><div class="grid">
 <div class="stat"><span>{{ t('load') }}</span><b>{{ srv.get('load','-') }}</b></div>

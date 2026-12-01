@@ -1,8 +1,9 @@
 {% extends "base.html" %}{% block body %}
 <h1>{{ t('interfaces') }}</h1>
-{% for i in ifaces %}<div class="card"><div class="top"><div><span class="dot {{ 'on' if i.up }}"></span><a href="{{ url_for('interface_page', iid=i.id) }}"><b>{{ i.name }}</b></a> <span class="mut ltr">{{ i.address }} · UDP {{ i.listen_port }} · {{ i.peers }} {{ t('peers') }}</span></div><span class="bd {{ 'active' if i.up else 'disabled' }}">{{ t('running') if i.up else t('stopped') }}</span></div></div>{% endfor %}
+{% for i in ifaces %}<div class="card"><div class="top"><div><span class="dot {{ 'on' if i.up }}"></span>{% if i.node %}<span class="mut">{{ i.node.name }} / </span>{% endif %}<a href="{{ url_for('interface_page', iid=i.id) }}"><b>{{ i.name }}</b></a> <span class="mut ltr">{{ i.address }} · UDP {{ i.listen_port }} · {{ i.peers }} {{ t('peers') }}</span></div><span class="bd {{ 'active' if i.up else 'disabled' }}">{{ t('running') if i.up else t('stopped') }}</span></div></div>{% endfor %}
 <details class="card" {{ 'open' if not ifaces }}><summary>＋ {{ t('new_interface') }}</summary>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="create"><div class="row">
+{% if nodes %}<div><label>{{ t('node') }}</label><select name="node_id"><option value="0">{{ t('local') }}</option>{% for n in nodes %}<option value="{{ n.id }}">{{ n.name }}</option>{% endfor %}</select></div>{% endif %}
 <div><label>{{ t('name') }}</label><input name="name" value="{{ defaults.name }}" class="ltr"></div>
 <div><label>{{ t('port') }} (UDP)</label><input name="listen_port" type="number" value="443"></div>
 <div><label>{{ t('endpoint') }} (IP / domain)</label><input name="endpoint_host" value="{{ defaults.pub_ip }}" class="ltr"></div>

@@ -1,5 +1,6 @@
 import csv
 import functools
+import gzip
 import io
 import sqlite3
 import hashlib
@@ -8,6 +9,7 @@ import os
 import re
 import secrets
 import time
+from collections import defaultdict, deque
 
 from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template, request, session,
                    url_for)
@@ -17,6 +19,9 @@ import core
 import db
 import engine
 import i18n
+import nodes
+import totp
+import backup as bk
 
 try:
     import segno
@@ -31,6 +36,47 @@ app.secret_key = db.get_setting("secret_key")
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", PERMANENT_SESSION_LIFETIME=86400 * 7)
 core.start_monitor()
 _fails = {}
+_hits = defaultdict(lambda: deque())
+_sc = {}
+
+
+def S(key, default=""):
+    """Cached settings read (20s) to keep per-request cost low."""
+    v = _sc.get(key)
+    if v and time.time() - v[1] < 20:
+        return v[0]
+    val = db.get_setting(key, default)
+    _sc[key] = (val, time.time())
+    return val
+
+
+def trust_proxy():
+    return S("trust_proxy", "0") == "1"
+
+
+def client_ip():
+    if trust_proxy():
+        ip = request.headers.get("CF-Connecting-IP") or (request.headers.get("X-Forwarded-For", "").split(",")[0].strip())
+        if ip:
+            return ip
+    return request.remote_addr or "?"
+
+
+def is_https():
+    if request.is_secure:
+        return True
+    return trust_proxy() and request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
+
+
+def _asset_version():
+    h = hashlib.md5()
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+    for n in sorted(os.listdir(root)):
+        h.update(str(os.path.getmtime(os.path.join(root, n))).encode())
+    return h.hexdigest()[:8]
+
+
+ASSET_V = _asset_version()
 
 
 # ---------------------------------------------------------------- helpers
@@ -42,8 +88,59 @@ def current_user():
     uid = session.get("uid")
     if not uid:
         return None
-    u = db.q("SELECT * FROM users WHERE id=? AND active=1", (uid,), one=True)
-    return u
+    return db.q("SELECT * FROM users WHERE id=? AND active=1", (uid,), one=True)
+
+
+@app.before_request
+def _ratelimit():
+    if request.path.startswith("/static/"):
+        return
+    app.config["SESSION_COOKIE_SECURE"] = is_https()
+    limit = int(S("rate_limit", "300") or 0)
+    if not limit:
+        return
+    ip, t = client_ip(), time.time()
+    dq = _hits[ip]
+    while dq and dq[0] < t - 60:
+        dq.popleft()
+    if len(dq) >= limit:
+        r = Response("Too many requests", status=429)
+        r.headers["Retry-After"] = "30"
+        return r
+    dq.append(t)
+    if len(_hits) > 5000:
+        for k in [k for k, v in _hits.items() if not v or v[-1] < t - 60]:
+            _hits.pop(k, None)
+
+
+@app.after_request
+def _after(resp):
+    p = request.path
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "same-origin"
+    resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if p.startswith("/static/"):
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable" if request.args.get("v") else "no-cache, must-revalidate"
+    elif resp.mimetype == "text/html":
+        resp.headers["Cache-Control"] = "private, no-store, max-age=0"
+        resp.headers["Vary"] = "Cookie, Accept-Encoding"
+        resp.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+                                                   "script-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+    elif p.startswith("/api/") or p.startswith("/c/"):
+        resp.headers["Cache-Control"] = "no-store"
+    if is_https() and S("hsts", "0") == "1":
+        resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    if (resp.status_code == 200 and not resp.direct_passthrough and "Content-Encoding" not in resp.headers
+            and "gzip" in request.headers.get("Accept-Encoding", "")
+            and resp.mimetype in ("text/html", "text/css", "text/plain", "application/javascript", "text/javascript",
+                                  "application/json", "image/svg+xml", "text/csv")):
+        data = resp.get_data()
+        if len(data) > 600:
+            resp.set_data(gzip.compress(data, 5))
+            resp.headers["Content-Encoding"] = "gzip"
+            resp.headers["Content-Length"] = str(len(resp.get_data()))
+    return resp
 
 
 @app.before_request
@@ -62,8 +159,8 @@ def _ctx():
     if "csrf" not in session:
         session["csrf"] = secrets.token_hex(16)
     return dict(t=i18n.make_t(g.lang), L=g.lang, user=g.user, csrf=session["csrf"],
-                title=db.get_setting("panel_title", "Amnezia Dashboard"),
-                fmt_bytes=i18n.fmt_bytes, fmt_date=lambda ts, tm=False: i18n.fmt_date(ts, g.lang, tm),
+                title=db.get_setting("panel_title", "Amnezia Dashboard"), imp=session.get("imp"),
+                fmt_bytes=i18n.fmt_bytes, av=ASSET_V, fmt_date=lambda ts, tm=False: i18n.fmt_date(ts, g.lang, tm),
                 now=core.now())
 
 
@@ -107,21 +204,31 @@ def own_peer(pid):
     return p
 
 
-def charge(user, plan, note):
-    """Deduct reseller price for plan. Raises ValueError when not allowed."""
-    if user["role"] == "admin":
+def charge(user, amount, note):
+    """Deduct amount from a reseller wallet. Raises ValueError when not enough."""
+    if user["role"] == "admin" or not amount:
         return
-    price = plan["reseller_price"] if plan else 0
-    if user["balance"] < price:
+    fresh = db.q("SELECT balance FROM users WHERE id=?", (user["id"],), one=True)
+    if fresh["balance"] < amount:
         raise ValueError("insufficient balance")
-    if price:
-        db.ledger_add(user["id"], -price, note)
+    db.ledger_add(user["id"], -amount, note)
+
+
+def allowed_ifaces(user):
+    ifs = db.all_ifaces()
+    if user["role"] == "admin" or not (user.get("allowed_ifaces") or "").strip():
+        return ifs
+    ok = {int(x) for x in user["allowed_ifaces"].split(",") if x.strip().isdigit()}
+    return [i for i in ifs if i["id"] in ok]
 
 
 def make_peers(user, form):
+    """Create accounts for admin or reseller. Returns list of peers."""
+    adm = user["role"] == "admin"
     iface = db.get_iface(int(form["interface_id"]))
-    if not iface:
-        raise ValueError("interface not found")
+    if not iface or iface["id"] not in {i["id"] for i in allowed_ifaces(user)}:
+        raise ValueError("interface not allowed")
+    is_test = bool(form.get("test"))
     plan = None
     days, gb = int(form.get("days") or 0), float(form.get("gb") or 0)
     pid = int(form.get("plan_id") or 0)
@@ -130,23 +237,37 @@ def make_peers(user, form):
         if not plan:
             raise ValueError("plan not found")
         days, gb = plan["days"], plan["gb"]
-    elif user["role"] != "admin":
-        raise ValueError("plan required")
-    count = max(1, min(int(form.get("count") or 1), 200))
-    name = (form.get("name") or "user").strip()[:60]
-    if user["role"] != "admin":
+    count = max(1, min(int(form.get("count") or 1), 200)) if adm else 1
+    if is_test:
+        days, gb, count = int(db.get_setting("test_days", "1")), float(db.get_setting("test_gb", "1")), 1
+        if not adm:
+            used = db.q("SELECT COUNT(*) c FROM peers WHERE owner_id=? AND is_test=1", (user["id"],), one=True)["c"]
+            if used >= user["max_tests"]:
+                raise ValueError("test accounts limit reached")
+    cost = 0
+    if not adm and not is_test:
+        if plan:
+            cost = plan["reseller_price"]
+        elif user["price_month"] or user["price_gb"]:
+            if not days:
+                raise ValueError("days required")
+            cost = core.price_for(user, days, gb)
+        else:
+            raise ValueError("price list not set, ask the admin")
+    if not adm:
         have = db.q("SELECT COUNT(*) c FROM peers WHERE owner_id=?", (user["id"],), one=True)["c"]
         if user["max_peers"] and have + count > user["max_peers"]:
             raise ValueError("account limit reached")
-        if user["balance"] < (plan["reseller_price"] if plan else 0) * count:
+        if db.q("SELECT balance FROM users WHERE id=?", (user["id"],), one=True)["balance"] < cost * count:
             raise ValueError("insufficient balance")
+    name = (form.get("name") or "user").strip()[:60]
     names = [name] if count == 1 else ["%s-%d" % (name, i + 1) for i in range(count)]
-    peers = core.create_peers(iface["id"], names, user["id"], days, gb, bool(form.get("start_on_connect")),
-                              form.get("note", ""), form.get("endpoint_override", "").strip(), plan["id"] if plan else 0,
-                              cfg_type=form.get("cfg_type", ""))
-    for _ in peers:
-        charge(user, plan, "new account %s" % name)
-    db.audit(user["username"], "create", "%s x%d" % (name, count))
+    peers = core.create_peers(iface["id"], names, user["id"], days, gb, bool(form.get("start_on_connect")) and adm,
+                              form.get("note", ""), form.get("endpoint_override", "").strip() if adm else "",
+                              plan["id"] if plan else 0, cfg_type=form.get("cfg_type", ""), is_test=1 if is_test else 0)
+    for p in peers:
+        charge(user, cost, "new %s" % p["name"])
+        db.audit(user["username"], "create-test" if is_test else "create", p["name"], p["id"])
     return peers
 
 
@@ -171,21 +292,42 @@ def set_lang(l):
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        ip = request.headers.get("CF-Connecting-IP") or request.remote_addr
+        ip = client_ip()
         rec = [x for x in _fails.get(ip, []) if x > time.time() - 300]
         if len(rec) >= 5:
             abort(429)
         u = db.q("SELECT * FROM users WHERE username=? AND active=1", (request.form.get("username", ""),), one=True)
-        if u and check_password_hash(u["pw_hash"], request.form.get("password", "")):
+        if u and check_password_hash(u["pw_hash"], request.form.get("password", "")) and \
+                (not u["totp_secret"] or totp.verify(u["totp_secret"], request.form.get("code", ""))):
             session.clear()
             session["uid"] = u["id"]
             session["csrf"] = secrets.token_hex(16)
             session.permanent = True
+            db.audit(u["username"], "login", ip)
             return redirect(url_for("index"))
         rec.append(time.time())
         _fails[ip] = rec
-        msg("Invalid username or password", "err")
+        db.audit(request.form.get("username", "?")[:40], "login-failed", ip)
+        msg("Invalid username, password or 2FA code", "err")
     return render_template("login.html")
+
+
+@app.route("/impersonate/<int:uid>", methods=["POST"])
+@admin_required
+def impersonate(uid):
+    u = db.q("SELECT * FROM users WHERE id=? AND role='reseller'", (uid,), one=True) or abort(404)
+    session["imp"] = g.user["id"]
+    session["uid"] = u["id"]
+    db.audit(g.user["username"], "impersonate", u["username"])
+    return redirect(url_for("index"))
+
+
+@app.route("/unimpersonate", methods=["POST"])
+@login_required
+def unimpersonate():
+    if session.get("imp"):
+        session["uid"] = session.pop("imp")
+    return redirect(url_for("resellers") if True else "/")
 
 
 @app.route("/logout", methods=["POST", "GET"])
@@ -200,8 +342,8 @@ def index():
     owner = None if g.user["role"] == "admin" else g.user["id"]
     ifs = db.all_ifaces()
     for i in ifs:
-        i["up"] = engine.is_up(i["name"])
-    return render_template("index.html", st=core.stats(owner), ifaces=ifs, srv=core.server_info())
+        i["up"] = engine.is_up(i)
+    return render_template("index.html", st=core.stats(owner), ifaces=ifs, srv=core.server_info(), tr=core.traffic_summary() if g.user["role"] == "admin" else None)
 
 
 # ---------------------------------------------------------------- peers
@@ -236,7 +378,7 @@ def peers():
     pages = max(1, (len(rows) + per - 1) // per)
     plans = db.q("SELECT * FROM plans WHERE active=1 ORDER BY id")
     return render_template("peers.html", cfg_types=list(engine.CFG_TYPES), rows=rows[(page - 1) * per:page * per], total=len(rows), page=page, pages=pages,
-                           ifaces=db.all_ifaces(), plans=plans, qs=qs, state=state, iid=iid)
+                           ifaces=allowed_ifaces(g.user), plans=plans, qs=qs, state=state, iid=iid, tests_left=(max(0, g.user["max_tests"] - db.q("SELECT COUNT(*) c FROM peers WHERE owner_id=? AND is_test=1", (g.user["id"],), one=True)["c"]) if g.user["role"] != "admin" else None))
 
 
 @app.route("/peers/<int:pid>")
@@ -246,7 +388,8 @@ def peer_page(pid):
     iface = db.get_iface(p["interface_id"])
     conf = engine.render_client_conf(iface, p)
     return render_template("peer.html", cfg_types=list(engine.CFG_TYPES), cur_type=engine.cfg_type_of(iface, p), p=p, iface=iface, conf=conf, qr=qr_svg(conf),
-                           link=public_base() + "/c/" + p["token"], ep=engine.endpoint_for(iface, p),
+                           link=public_base() + "/s/" + p["token"], ep=engine.endpoint_for(iface, p),
+                           logs=db.q("SELECT * FROM audit WHERE peer_id=? ORDER BY id DESC LIMIT 15", (pid,)),
                            plans=db.q("SELECT * FROM plans WHERE active=1 ORDER BY id"))
 
 
@@ -262,29 +405,35 @@ def peer_do(pid):
         elif a == "delete":
             if not adm and not g.user["can_delete"]:
                 abort(403)
-            db.audit(g.user["username"], "delete", p["name"])
+            db.audit(g.user["username"], "delete", p["name"], pid)
             core.delete_peer(pid)
             return redirect(url_for("peers"))
         elif a == "renew":
             if not adm and not g.user["can_renew"]:
                 abort(403)
-            plan = None
+            gbv = float(f["gb"]) if f.get("gb", "") != "" else None
             if f.get("plan_id"):
                 plan = db.q("SELECT * FROM plans WHERE id=?", (int(f["plan_id"]),), one=True)
-                charge(g.user, plan, "renew %s" % p["name"])
+                charge(g.user, plan["reseller_price"], "renew %s" % p["name"])
                 core.renew_peer(pid, plan["days"], plan["gb"], True)
             elif adm:
-                core.renew_peer(pid, int(f.get("days") or 0), float(f["gb"]) if f.get("gb", "") != "" else None, bool(f.get("reset")))
+                core.renew_peer(pid, int(f.get("days") or 0), gbv, bool(f.get("reset")))
             else:
-                abort(403)
+                days = int(f.get("days") or 0)
+                if not days or not (g.user["price_month"] or g.user["price_gb"]):
+                    raise ValueError("choose a plan or days")
+                charge(g.user, core.price_for(g.user, days, gbv or 0), "renew %s" % p["name"])
+                core.renew_peer(pid, days, gbv, True)
+            db.audit(g.user["username"], "renew", p["name"], pid)
         elif a == "reset":
             db.x("UPDATE peers SET used_rx=0, used_tx=0 WHERE id=?", (pid,))
             core.sync_iface(p["interface_id"])
         elif a == "clearflag":
-            db.x("UPDATE peers SET flagged=0 WHERE id=?", (pid,))
+            db.x("UPDATE peers SET flagged=0, blocked_until=0, strikes=0 WHERE id=?", (pid,))
             core.sync_iface(p["interface_id"])
         elif a == "regen":
             core.regen_peer_keys(pid)
+            db.audit(g.user["username"], "regen-keys", p["name"], pid)
         elif a == "cfgtype":
             db.x("UPDATE peers SET cfg_type=? WHERE id=?", (f.get("cfg_type", ""), pid))
         elif a == "edit":
@@ -349,24 +498,183 @@ def peers_export():
     return Response(buf.getvalue(), mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=accounts.csv"})
 
 
-@app.route("/backup")
+@app.route("/backup", methods=["GET", "POST"])
 @admin_required
 def backup():
-    path = os.path.join(db.DATA_DIR, "backup-%d.db" % core.now())
-    src, dst = db.conn(), sqlite3.connect(path)
-    src.backup(dst)
-    dst.close()
-    src.close()
-    data = open(path, "rb").read()
-    os.remove(path)
-    db.audit(g.user["username"], "backup", "")
-    return Response(data, mimetype="application/octet-stream", headers={"Content-Disposition": "attachment; filename=amnezia-dashboard-backup.db"})
+    if request.method == "POST":
+        f, a = request.form, request.form.get("a")
+        try:
+            if a == "now":
+                p = bk.make_backup("manual")
+                msg(os.path.basename(p))
+            elif a == "tg":
+                p = os.path.join(bk.BACKUP_DIR, os.path.basename(f["name"]))
+                msg("sent" if bk.tg_send_file(p, "Amnezia Dashboard backup") else "Telegram failed (check token/chat)", "ok" if bk.tg_ready() else "err")
+            elif a == "delete":
+                os.remove(os.path.join(bk.BACKUP_DIR, os.path.basename(f["name"])))
+            elif a == "preview":
+                p = os.path.join(bk.BACKUP_DIR, os.path.basename(f["name"]))
+                return render_template("backup.html", rows=bk.list_backups(), tg=bk.tg_ready(), prev=bk.preview(p), prev_name=os.path.basename(p), s=_backup_settings())
+            elif a == "upload":
+                up = request.files.get("file")
+                if not up:
+                    raise ValueError("no file")
+                os.makedirs(bk.BACKUP_DIR, exist_ok=True)
+                name = "uploaded-%d.db.gz" % core.now()
+                path = os.path.join(bk.BACKUP_DIR, name)
+                raw = up.read()
+                import gzip as _gz
+                with _gz.open(path, "wb") as gz:
+                    gz.write(raw if not raw[:2] == b"\x1f\x8b" else _gz.decompress(raw))
+                return render_template("backup.html", rows=bk.list_backups(), tg=bk.tg_ready(), prev=bk.preview(path), prev_name=name, s=_backup_settings())
+            elif a == "restore":
+                bk.restore(os.path.join(bk.BACKUP_DIR, os.path.basename(f["name"])))
+                for i in db.all_ifaces():
+                    core.sync_iface(i["id"])
+                session.clear()
+                return redirect(url_for("login"))
+            elif a == "settings":
+                for k in ("backup_interval_h", "backup_keep", "tg_token", "tg_chat"):
+                    db.set_setting(k, f.get(k, "").strip())
+                for k in ("backup_tg", "tg_alerts"):
+                    db.set_setting(k, "1" if f.get(k) else "0")
+                _sc.clear()
+                if f.get("tg_test"):
+                    msg("Telegram OK" if bk.tg_send("Amnezia Dashboard: test message") else "Telegram failed", "ok")
+                else:
+                    msg(i18n.make_t(g.lang)("saved"))
+        except Exception as e:
+            msg(str(e), "err")
+        return redirect(url_for("backup"))
+    return render_template("backup.html", rows=bk.list_backups(), tg=bk.tg_ready(), prev=None, s=_backup_settings())
+
+
+def _backup_settings():
+    return {k: db.get_setting(k, d) for k, d in (("backup_interval_h", "0"), ("backup_keep", "10"), ("tg_token", ""), ("tg_chat", ""), ("backup_tg", "1"), ("tg_alerts", "1"))}
+
+
+@app.route("/backup/download/<name>")
+@admin_required
+def backup_download(name):
+    p = os.path.join(bk.BACKUP_DIR, os.path.basename(name))
+    if not os.path.isfile(p):
+        abort(404)
+    return Response(open(p, "rb").read(), mimetype="application/octet-stream", headers={"Content-Disposition": 'attachment; filename="%s"' % os.path.basename(p)})
+
+
+def _version():
+    for base in (os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), os.path.dirname(os.path.abspath(__file__))):
+        try:
+            return open(os.path.join(base, "VERSION")).read().strip()
+        except OSError:
+            continue
+    return "dev"
+
+
+def _commit():
+    try:
+        return open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "COMMIT")).read().strip()
+    except OSError:
+        return ""
+
+
+@app.route("/update", methods=["GET", "POST"])
+@admin_required
+def update_page():
+    repo = os.environ.get("AD_REPO_SLUG", "vtajook/amneziawg-dashboard")
+    if request.method == "POST":
+        import subprocess
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "install.sh")
+        if not os.path.isfile(script):
+            msg("install.sh not found next to the panel", "err")
+        else:
+            bk.make_backup("before-update")
+            db.audit(g.user["username"], "panel-update", "")
+            subprocess.Popen(["systemd-run", "--no-block", "--unit=amnezia-update-%d" % core.now(), "bash", script, "--update"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            msg("update started; the panel restarts in about a minute")
+        return redirect(url_for("update_page"))
+    latest, err = "", ""
+    try:
+        import urllib.request
+        req = urllib.request.Request("https://api.github.com/repos/%s/commits/main" % repo, headers={"User-Agent": "amnezia-dashboard"})
+        j = json.loads(urllib.request.urlopen(req, timeout=10).read())
+        latest = j["sha"]
+        latest_msg = j["commit"]["message"].splitlines()[0]
+    except Exception as e:
+        err, latest_msg = str(e), ""
+    cur = _commit()
+    ns = []
+    for n in db.q("SELECT * FROM nodes ORDER BY id"):
+        try:
+            ns.append((n["name"], nodes.rpc(n, "info", timeout=4).get("version")))
+        except RuntimeError as e:
+            ns.append((n["name"], "offline"))
+    return render_template("update.html", version=_version(), cur=cur, latest=latest, latest_msg=latest_msg, err=err,
+                           uptodate=bool(cur and latest and cur == latest), repo=repo, ns=ns)
+
+
+@app.route("/menu")
+@login_required
+def menu_page():
+    return render_template("menu.html")
 
 
 @app.route("/audit")
 @admin_required
 def audit_page():
     return render_template("audit.html", rows=db.q("SELECT * FROM audit ORDER BY id DESC LIMIT 200"))
+
+
+@app.route("/s/<token>")
+def sub_page(token):
+    p = db.q("SELECT * FROM peers WHERE token=?", (token,), one=True)
+    if not p:
+        abort(404)
+    p = peer_view(p)
+    iface = db.get_iface(p["interface_id"])
+    conf = engine.render_client_conf(iface, p)
+    l = request.args.get("lang")
+    resp = Response(render_template("sub.html", p=p, conf=conf, qr=qr_svg(conf), token=token, L=l if l in ("fa", "en") else g.lang,
+                                    t=i18n.make_t(l if l in ("fa", "en") else g.lang),
+                                    fmt_date=lambda ts: i18n.fmt_date(ts, l if l in ("fa", "en") else g.lang)))
+    if l in ("fa", "en"):
+        resp.set_cookie("lang", l, max_age=86400 * 365)
+    return resp
+
+
+@app.route("/nodes", methods=["GET", "POST"])
+@admin_required
+def nodes_page():
+    if request.method == "POST":
+        f, a = request.form, request.form.get("a")
+        try:
+            if a == "add":
+                node = dict(url=f["url"].strip(), token=f["token"].strip(), fingerprint=f.get("fingerprint", "").strip())
+                info = nodes.rpc(node, "info", timeout=10)
+                db.x("INSERT INTO nodes(name,url,token,fingerprint,enabled,created) VALUES(?,?,?,?,1,?)",
+                     (f["name"].strip() or info["hostname"], node["url"], node["token"], node["fingerprint"], core.now()))
+                db.audit(g.user["username"], "node-add", f["name"])
+                msg("OK: " + info["hostname"])
+            elif a == "delete":
+                nid = int(f["id"])
+                if db.q("SELECT id FROM interfaces WHERE node_id=?", (nid,), one=True):
+                    raise ValueError("node still has interfaces")
+                db.x("DELETE FROM nodes WHERE id=?", (nid,))
+            elif a == "toggle":
+                db.x("UPDATE nodes SET enabled=1-enabled WHERE id=?", (int(f["id"]),))
+        except Exception as e:
+            msg(str(e), "err")
+        return redirect(url_for("nodes_page"))
+    rows = db.q("SELECT * FROM nodes ORDER BY id")
+    for n in rows:
+        n["info"], n["err"] = None, ""
+        try:
+            n["info"] = nodes.rpc(n, "info", timeout=4)
+        except RuntimeError as e:
+            n["err"] = str(e)
+        n["ifaces"] = db.q("SELECT COUNT(*) c FROM interfaces WHERE node_id=?", (n["id"],), one=True)["c"]
+    return render_template("nodes.html", rows=rows)
 
 
 @app.route("/c/<token>")
@@ -411,10 +719,10 @@ def interfaces():
     if os.path.isdir(engine.CONF_DIR):
         importable = [f[:-5] for f in sorted(os.listdir(engine.CONF_DIR)) if f.endswith(".conf") and f[:-5] not in known]
     for i in ifs:
-        i["up"] = engine.is_up(i["name"])
+        i["up"] = engine.is_up(i)
         i["peers"] = db.q("SELECT COUNT(*) c FROM peers WHERE interface_id=?", (i["id"],), one=True)["c"]
     out_if, ip = engine.detect_network()
-    return render_template("interfaces.html", cfg_types=list(engine.CFG_TYPES), ifaces=ifs, importable=importable, defaults=dict(
+    return render_template("interfaces.html", cfg_types=list(engine.CFG_TYPES), nodes=db.q("SELECT * FROM nodes WHERE enabled=1 ORDER BY id"), ifaces=ifs, importable=importable, defaults=dict(
         name=core.next_iface_name(), address=core.next_free_subnet(), out_iface=out_if, pub_ip=ip))
 
 
@@ -434,31 +742,33 @@ def interface_page(iid):
                       f["dns"].strip(), int(f["mtu"] or 1380), f["out_iface"].strip(), f["pub_ip"].strip(),
                       f.get("extra_ports", "").strip(), f.get("sig_preset", "standard"), f.get("sig_value", "").strip(), iid))
                 core.sync_iface(iid)
-                ok, m = engine.restart(i["name"])  # PostUp rules / port / address need a restart
+                ok, m = engine.restart(i)  # PostUp rules / port / address need a restart
                 msg("saved; restart: " + (m or "ok"), "ok" if ok else "err")
             elif a == "regen":
                 prof = f.get("profile", i["profile"])
                 db.x("UPDATE interfaces SET params=?, profile=? WHERE id=?", (json.dumps(engine.gen_params(prof)), prof, iid))
                 core.sync_iface(iid)
-                ok, m = engine.restart(i["name"])
+                ok, m = engine.restart(i)
                 msg("regenerated; restart: " + (m or "ok"), "ok" if ok else "err")
             elif a == "start":
                 db.x("UPDATE interfaces SET enabled=1 WHERE id=?", (iid,))
                 core.sync_iface(iid)
-                ok, m = engine.up(i["name"])
+                ok, m = engine.up(i)
                 msg(m or "started", "ok" if ok else "err")
             elif a == "stop":
                 db.x("UPDATE interfaces SET enabled=0 WHERE id=?", (iid,))
-                ok, m = engine.down(i["name"])
+                ok, m = engine.down(i)
                 msg(m or "stopped", "ok" if ok else "err")
+            elif a == "delete_expired":
+                msg("deleted: %d" % core.delete_expired(iid))
             elif a == "delete":
                 core.delete_interface(iid)
                 return redirect(url_for("interfaces"))
         except Exception as e:
             msg(str(e), "err")
         return redirect(url_for("interface_page", iid=iid))
-    i["up"] = engine.is_up(i["name"])
-    return render_template("interface.html", cfg_types=list(engine.CFG_TYPES), i=i, log=engine.journal(i["name"]), params=engine.params_lines(i["params"]))
+    i["up"] = engine.is_up(i)
+    return render_template("interface.html", cfg_types=list(engine.CFG_TYPES), i=i, log=engine.journal(i), params=engine.params_lines(i["params"]))
 
 
 # ---------------------------------------------------------------- plans / resellers / keys / settings
@@ -479,31 +789,48 @@ def plans():
 @app.route("/resellers", methods=["GET", "POST"])
 @admin_required
 def resellers():
+    newkey = None
     if request.method == "POST":
         f, a = request.form, request.form.get("a")
         try:
+            uid = int(f["id"]) if f.get("id") else 0
             if a == "add":
-                db.x("INSERT INTO users(username,pw_hash,role,balance,max_peers,can_delete,can_renew,created) VALUES(?,?,?,?,?,?,?,?)",
+                db.x("INSERT INTO users(username,pw_hash,role,balance,max_peers,can_delete,can_renew,created,price_month,price_gb,price_extra_month,max_tests) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                      (f["username"].strip(), generate_password_hash(f["password"]), "reseller", 0, int(f.get("max_peers") or 0),
-                      1 if f.get("can_delete") else 0, 1 if f.get("can_renew") else 0, core.now()))
+                      1 if f.get("can_delete") else 0, 1 if f.get("can_renew") else 0, core.now(),
+                      int(f.get("price_month") or 0), int(f.get("price_gb") or 0), int(f.get("price_extra_month") or 0), int(f.get("max_tests") or 3)))
             elif a == "topup":
-                core_user = int(f["id"])
-                db.ledger_add(core_user, int(f["amount"]), f.get("note") or "topup")
+                db.ledger_add(uid, int(f["amount"]), f.get("note") or "topup")
             elif a == "toggle":
-                db.x("UPDATE users SET active=1-active WHERE id=? AND role='reseller'", (int(f["id"]),))
+                db.x("UPDATE users SET active=1-active WHERE id=? AND role='reseller'", (uid,))
             elif a == "passwd":
-                db.x("UPDATE users SET pw_hash=? WHERE id=?", (generate_password_hash(f["password"]), int(f["id"])))
+                db.x("UPDATE users SET pw_hash=? WHERE id=?", (generate_password_hash(f["password"]), uid))
             elif a == "perms":
-                db.x("UPDATE users SET max_peers=?, can_delete=?, can_renew=? WHERE id=?",
-                     (int(f.get("max_peers") or 0), 1 if f.get("can_delete") else 0, 1 if f.get("can_renew") else 0, int(f["id"])))
+                db.x("""UPDATE users SET max_peers=?, can_delete=?, can_renew=?, price_month=?, price_gb=?, price_extra_month=?,
+                        max_tests=?, allowed_ifaces=? WHERE id=?""",
+                     (int(f.get("max_peers") or 0), 1 if f.get("can_delete") else 0, 1 if f.get("can_renew") else 0,
+                      int(f.get("price_month") or 0), int(f.get("price_gb") or 0), int(f.get("price_extra_month") or 0),
+                      int(f.get("max_tests") or 0), ",".join(x for x in f.getlist("allowed") if x.isdigit()), uid))
+            elif a == "apikey":
+                newkey = "rk_" + secrets.token_urlsafe(32)
+                db.x("UPDATE users SET api_key_hash=? WHERE id=?", (hashlib.sha256(newkey.encode()).hexdigest(), uid))
+            elif a in ("block_all", "unblock_all"):
+                db.x("UPDATE peers SET enabled=? WHERE owner_id=?", (0 if a == "block_all" else 1, uid))
+                for i in db.all_ifaces():
+                    core.sync_iface(i["id"])
+                db.audit(g.user["username"], a, "reseller %d" % uid)
+            elif a == "delete_expired":
+                msg("deleted: %d" % core.delete_expired(owner_id=uid))
         except Exception as e:
             msg(str(e), "err")
-        return redirect(url_for("resellers"))
+        if not newkey:
+            return redirect(url_for("resellers"))
     rows = db.q("SELECT * FROM users WHERE role='reseller' ORDER BY id")
     for r in rows:
         r["peers"] = db.q("SELECT COUNT(*) c FROM peers WHERE owner_id=?", (r["id"],), one=True)["c"]
+        r["allowed"] = {int(x) for x in (r["allowed_ifaces"] or "").split(",") if x.strip().isdigit()}
     led = db.q("SELECT l.*, u.username FROM ledger l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 60")
-    return render_template("resellers.html", rows=rows, ledger=led)
+    return render_template("resellers.html", rows=rows, ledger=led, ifaces=db.all_ifaces(), newkey=newkey)
 
 
 @app.route("/ledger")
@@ -531,6 +858,7 @@ def apikeys():
 @app.route("/settings", methods=["GET", "POST"])
 @login_required
 def settings():
+    newkey = None
     if request.method == "POST":
         f, a = request.form, request.form.get("a")
         if a == "password":
@@ -540,13 +868,55 @@ def settings():
                 db.x("UPDATE users SET pw_hash=? WHERE id=?", (generate_password_hash(f["password"]), g.user["id"]))
                 msg(i18n.make_t(g.lang)("saved"))
         elif a == "general" and g.user["role"] == "admin":
-            for k in ("panel_title", "public_url", "single_user", "su_ips", "su_window", "default_lang", "auto_delete_days"):
+            for k in ("panel_title", "public_url", "single_user", "su_ips", "su_window", "su_penalty", "default_lang",
+                      "auto_delete_days", "rate_limit", "test_days", "test_gb"):
                 if k in f:
                     db.set_setting(k, f[k].strip())
+            for k in ("trust_proxy", "hsts"):
+                db.set_setting(k, "1" if f.get(k) else "0")
+            _sc.clear()
             msg(i18n.make_t(g.lang)("saved"))
-        return redirect(url_for("settings"))
-    s = {k: db.get_setting(k, d) for k, d in (("auto_delete_days", "0"), ("public_url", ""), ("single_user", "off"), ("su_ips", "3"), ("su_window", "600"), ("default_lang", "fa"))}
-    return render_template("settings.html", s=s)
+        elif a == "totp_start":
+            session["totp_pending"] = totp.new_secret()
+        elif a == "totp_enable":
+            sec = session.get("totp_pending")
+            if sec and totp.verify(sec, f.get("code", "")):
+                db.x("UPDATE users SET totp_secret=? WHERE id=?", (sec, g.user["id"]))
+                session.pop("totp_pending", None)
+                db.audit(g.user["username"], "2fa-enabled")
+                msg(i18n.make_t(g.lang)("saved"))
+            else:
+                msg("wrong code", "err")
+        elif a == "totp_disable":
+            if check_password_hash(g.user["pw_hash"], f.get("password", "")):
+                db.x("UPDATE users SET totp_secret='' WHERE id=?", (g.user["id"],))
+                db.audit(g.user["username"], "2fa-disabled")
+                msg(i18n.make_t(g.lang)("saved"))
+            else:
+                msg("wrong password", "err")
+        elif a == "apikey" and g.user["role"] == "reseller":
+            newkey = "rk_" + secrets.token_urlsafe(32)
+            db.x("UPDATE users SET api_key_hash=? WHERE id=?", (hashlib.sha256(newkey.encode()).hexdigest(), g.user["id"]))
+        if not newkey and a != "totp_start":
+            return redirect(url_for("settings"))
+    s = {k: db.get_setting(k, d) for k, d in (("rate_limit", "300"), ("trust_proxy", "0"), ("hsts", "0"), ("auto_delete_days", "0"),
+                                              ("public_url", ""), ("single_user", "off"), ("su_ips", "3"), ("su_window", "600"),
+                                              ("su_penalty", "10,60,360"), ("test_days", "1"), ("test_gb", "1"), ("default_lang", "fa"))}
+    pend = session.get("totp_pending")
+    return render_template("settings.html", s=s, newkey=newkey, totp_on=bool(g.user["totp_secret"]), pend=pend,
+                           pend_qr=qr_svg(totp.uri(pend, g.user["username"])) if pend else "", base=public_base())
+
+
+@app.route("/peers/delete-expired", methods=["POST"])
+@login_required
+def delete_expired_route():
+    if g.user["role"] != "admin" and not g.user["can_delete"]:
+        abort(403)
+    iid = request.form.get("interface_id")
+    n = core.delete_expired(int(iid) if iid and iid.isdigit() else None, None if g.user["role"] == "admin" else g.user["id"])
+    db.audit(g.user["username"], "delete-expired", str(n))
+    msg("deleted: %d" % n)
+    return redirect(request.referrer or url_for("peers"))
 
 
 # ---------------------------------------------------------------- JSON API for bots
@@ -554,15 +924,26 @@ def api_auth(f):
     @functools.wraps(f)
     def w(*a, **k):
         key = (request.headers.get("Authorization", "").replace("Bearer ", "") or request.headers.get("X-API-Key", "")).strip()
-        row = db.q("SELECT * FROM api_keys WHERE key_hash=?", (hashlib.sha256(key.encode()).hexdigest(),), one=True) if key else None
-        if not row:
+        h = hashlib.sha256(key.encode()).hexdigest() if key else ""
+        user = None
+        row = db.q("SELECT * FROM api_keys WHERE key_hash=?", (h,), one=True) if key else None
+        if row:
+            db.x("UPDATE api_keys SET last_used=? WHERE id=?", (core.now(), row["id"]))
+            user = db.q("SELECT * FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1", one=True)
+        elif key:
+            user = db.q("SELECT * FROM users WHERE api_key_hash=? AND role='reseller' AND active=1", (h,), one=True)
+        if not user:
             return jsonify(ok=False, error="unauthorized"), 401
-        db.x("UPDATE api_keys SET last_used=? WHERE id=?", (core.now(), row["id"]))
+        g.api_user = user
         try:
             return f(*a, **k)
         except (ValueError, KeyError) as e:
             return jsonify(ok=False, error=str(e)), 400
     return w
+
+
+def _scope_ok(p):
+    return g.api_user["role"] == "admin" or p["owner_id"] == g.api_user["id"]
 
 
 def find_peer(ref):
@@ -572,7 +953,7 @@ def find_peer(ref):
         p = db.q("SELECT * FROM peers WHERE id=?", (int(ref),), one=True)
     if not p:
         p = db.q("SELECT * FROM peers WHERE token=? OR public_key=? OR name=?", (ref, ref, ref), one=True)
-    if not p:
+    if not p or not _scope_ok(p):
         raise ValueError("peer not found")
     return p
 
@@ -585,7 +966,7 @@ def peer_json(p, with_config=False):
              start_on_connect=bool(p["start_on_connect"]), duration_days=p["duration_days"], quota_bytes=p["quota_bytes"],
              used_bytes=p["used"], used_rx=p["used_rx"], used_tx=p["used_tx"], online=p["online"],
              last_handshake=p["last_handshake"], last_endpoint=p["last_endpoint"], endpoint=engine.endpoint_for(iface, p),
-             type=engine.cfg_type_of(iface, p), token=p["token"], config_url=public_base() + "/c/" + p["token"], qr_url=public_base() + "/c/" + p["token"] + "/qr")
+             type=engine.cfg_type_of(iface, p), token=p["token"], sub_url=public_base() + "/s/" + p["token"], config_url=public_base() + "/c/" + p["token"], qr_url=public_base() + "/c/" + p["token"] + "/qr")
     if with_config:
         d["config"] = engine.render_client_conf(iface, p)
     return d
@@ -595,24 +976,21 @@ def peer_json(p, with_config=False):
 @api_auth
 def api_create():
     j = request.get_json(force=True, silent=True) or {}
+    u = g.api_user
     iface = None
     if j.get("interface"):
         iface = db.get_iface_by_name(str(j["interface"])) or (db.get_iface(int(j["interface"])) if str(j["interface"]).isdigit() else None)
-    iface = iface or (db.all_ifaces() or [None])[0]
+    iface = iface or (allowed_ifaces(u) or [None])[0]
     if not iface:
         raise ValueError("no interface")
-    days, gb = int(j.get("days") or 0), float(j.get("gb") or 0)
-    if j.get("plan_id"):
-        plan = db.q("SELECT * FROM plans WHERE id=?", (int(j["plan_id"]),), one=True) or (_ for _ in ()).throw(ValueError("plan not found"))
-        days, gb = plan["days"], plan["gb"]
-    count = max(1, min(int(j.get("count") or 1), 200))
-    name = str(j.get("name") or "user")[:60]
-    names = [name] if count == 1 else ["%s-%d" % (name, i + 1) for i in range(count)]
-    ps = core.create_peers(iface["id"], names, 1, days, gb, bool(j.get("start_on_connect")), str(j.get("note", "")),
-                           str(j.get("endpoint", "")).strip(), int(j.get("plan_id") or 0),
-                           cfg_type=str(j.get("type", "")))
+    form = {"interface_id": iface["id"], "name": str(j.get("name") or "user"), "days": j.get("days") or 0, "gb": j.get("gb") or 0,
+            "plan_id": j.get("plan_id") or 0, "count": j.get("count") or 1, "note": str(j.get("note", "")),
+            "endpoint_override": str(j.get("endpoint", "")), "cfg_type": str(j.get("type", "")),
+            "start_on_connect": "1" if j.get("start_on_connect") else "", "test": "1" if j.get("test") else ""}
+    ps = make_peers(u, form)
     out = [peer_json(db.q("SELECT * FROM peers WHERE id=?", (p["id"],), one=True), True) for p in ps]
-    return jsonify(ok=True, peer=out[0], peers=out) if count > 1 else jsonify(ok=True, peer=out[0])
+    bal = db.q("SELECT balance FROM users WHERE id=?", (u["id"],), one=True)["balance"]
+    return jsonify(ok=True, peer=out[0], peers=out, balance=bal)
 
 
 @app.route("/api/v1/peers", methods=["GET"])
@@ -620,6 +998,9 @@ def api_create():
 def api_list():
     qs, iface = request.args.get("q", ""), request.args.get("interface", "")
     sql, args = "SELECT * FROM peers WHERE 1=1", []
+    if g.api_user["role"] != "admin":
+        sql += " AND owner_id=?"
+        args.append(g.api_user["id"])
     if qs:
         sql += " AND (name LIKE ? OR ip LIKE ?)"
         args += ["%" + qs + "%"] * 2
@@ -648,6 +1029,8 @@ def api_get(ref):
 @app.route("/api/v1/peers/<ref>", methods=["DELETE"])
 @api_auth
 def api_delete(ref):
+    if g.api_user["role"] != "admin" and not g.api_user["can_delete"]:
+        raise ValueError("not allowed")
     core.delete_peer(find_peer(ref)["id"])
     return jsonify(ok=True)
 
@@ -657,6 +1040,10 @@ def api_delete(ref):
 def api_action(ref, action):
     p = find_peer(ref)
     j = request.get_json(force=True, silent=True) or {}
+    u = g.api_user
+    adm = u["role"] == "admin"
+    if action in ("renew", "add_volume", "endpoint") and not adm and not (u["can_renew"] if action == "renew" else False):
+        raise ValueError("not allowed")
     if action in ("enable", "disable"):
         db.x("UPDATE peers SET enabled=? WHERE id=?", (1 if action == "enable" else 0, p["id"]))
         core.sync_iface(p["interface_id"])
@@ -666,7 +1053,13 @@ def api_action(ref, action):
         if j.get("plan_id"):
             plan = db.q("SELECT * FROM plans WHERE id=?", (int(j["plan_id"]),), one=True) or (_ for _ in ()).throw(ValueError("plan not found"))
             days, gb = plan["days"], plan["gb"]
-        core.renew_peer(p["id"], days, gb, bool(j.get("reset_usage", True)))
+        if not adm:
+            cost = plan["reseller_price"] if j.get("plan_id") else (core.price_for(u, days, gb or 0) if days and (u["price_month"] or u["price_gb"]) else None)
+            if cost is None:
+                raise ValueError("send plan_id or days (price list must be set)")
+            charge(u, cost, "renew %s" % p["name"])
+        core.renew_peer(p["id"], days, gb, bool(j.get("reset_usage", True)) if adm else True)
+        db.audit(u["username"], "api-renew", p["name"], p["id"])
     elif action == "add_volume":
         gb = float(j.get("gb") or 0)
         db.x("UPDATE peers SET quota_bytes=quota_bytes+? WHERE id=?", (core._quota(gb), p["id"]))
@@ -684,7 +1077,7 @@ def api_action(ref, action):
             raise ValueError("unknown type; use one of: " + ", ".join(engine.CFG_TYPES))
         db.x("UPDATE peers SET cfg_type=? WHERE id=?", (t, p["id"]))
     elif action == "clearflag":
-        db.x("UPDATE peers SET flagged=0 WHERE id=?", (p["id"],))
+        db.x("UPDATE peers SET flagged=0, blocked_until=0, strikes=0 WHERE id=?", (p["id"],))
         core.sync_iface(p["interface_id"])
     else:
         raise ValueError("unknown action")
@@ -694,13 +1087,14 @@ def api_action(ref, action):
 @app.route("/api/v1/stats")
 @api_auth
 def api_stats():
-    return jsonify(ok=True, stats=core.stats())
+    u = g.api_user
+    return jsonify(ok=True, stats=core.stats(None if u["role"] == "admin" else u["id"]), balance=u["balance"], role=u["role"])
 
 
 @app.route("/api/v1/interfaces")
 @api_auth
 def api_ifaces():
-    return jsonify(ok=True, interfaces=[dict(id=i["id"], name=i["name"], port=i["listen_port"], endpoint=i["endpoint_host"], up=engine.is_up(i["name"])) for i in db.all_ifaces()])
+    return jsonify(ok=True, interfaces=[dict(id=i["id"], name=i["name"], port=i["listen_port"], node=(i["node"]["name"] if i.get("node") else "local"), endpoint=i["endpoint_host"], up=engine.is_up(i)) for i in allowed_ifaces(g.api_user)])
 
 
 @app.route("/api/v1/plans")

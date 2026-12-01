@@ -1,6 +1,18 @@
 {% extends "base.html" %}{% block body %}
 <h1>{{ t('settings') }}</h1>
+{% if newkey %}<div class="card"><b>{{ t('key_shown_once') }}</b><div style="display:flex;gap:6px;margin-top:8px"><input id="nk" readonly class="ltr" value="{{ newkey }}"><button class="btn s" type="button" data-copy="#nk">{{ t('copy') }}</button></div></div>{% endif %}
 <div class="card"><h2>{{ t('change_password') }}</h2><form method="post" class="row" style="align-items:end"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="password"><div><label>{{ t('new_password') }}</label><input type="password" name="password" minlength="6" required></div><div><button class="btn">{{ t('save') }}</button></div></form></div>
+<div class="card"><h2>{{ t('twofa') }}</h2>
+{% if totp_on %}<span class="bd active">{{ t('twofa_on') }}</span>
+<form method="post" class="row" style="align-items:end;margin-top:10px"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="totp_disable"><div><label>{{ t('twofa_disable') }}</label><input type="password" name="password" required></div><div><button class="btn g">{{ t('disable') }}</button></div></form>
+{% elif pend %}<p class="mut">{{ t('twofa_scan') }}</p>{% if pend_qr %}<div class="qr">{{ pend_qr|safe }}</div>{% endif %}<p class="ltr mut">{{ pend }}</p>
+<form method="post" class="row" style="align-items:end"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="totp_enable"><div><label>{{ t('code') }}</label><input name="code" inputmode="numeric" required></div><div><button class="btn">{{ t('enable') }}</button></div></form>
+{% else %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="totp_start"><button class="btn">{{ t('twofa_start') }}</button></form>{% endif %}</div>
+{% if user.role=='reseller' %}
+<div class="card"><h2>{{ t('my_api_key') }}</h2><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="apikey"><button class="btn" data-confirm="{{ t('confirm') }}">{{ t('gen_key') }}{{ ' ✓' if user.api_key_hash }}</button></form>
+<pre class="conf" style="margin-top:10px">curl -H "Authorization: Bearer KEY" {{ base }}/api/v1/stats
+curl -X POST -H "Authorization: Bearer KEY" -H "Content-Type: application/json" -d '{"name":"ali","days":30,"gb":0,"type":"dns"}' {{ base }}/api/v1/peers
+curl -X POST -H "Authorization: Bearer KEY" -d '{"days":30}' {{ base }}/api/v1/peers/ID/renew</pre></div>{% endif %}
 {% if user.role=='admin' %}
 <div class="card"><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="general"><div class="row">
 <div><label>{{ t('panel_title') }}</label><input name="panel_title" value="{{ title }}"></div>
@@ -9,6 +21,12 @@
 <div><label>{{ t('single_user') }}</label><select name="single_user">{% for k,l in [('off','off'),('flag','flag_only'),('disable','auto_disable')] %}<option value="{{ k }}" {{ 'selected' if s.single_user==k }}>{{ t(l) }}</option>{% endfor %}</select></div>
 <div><label>{{ t('ips_threshold') }}</label><input name="su_ips" type="number" value="{{ s.su_ips }}"></div>
 <div><label>{{ t('window_sec') }}</label><input name="su_window" type="number" value="{{ s.su_window }}"></div>
-<div><label>{{ t('auto_delete') }}</label><input name="auto_delete_days" type="number" value="{{ s.auto_delete_days }}"></div></div>
-<p><button class="btn">{{ t('save') }}</button> <a class="btn g" href="{{ url_for('backup') }}">{{ t('backup') }}</a></p></form></div>{% endif %}
+<div><label>{{ t('su_penalty') }}</label><input name="su_penalty" value="{{ s.su_penalty }}" class="ltr"></div>
+<div><label>{{ t('test_days') }}</label><input name="test_days" type="number" value="{{ s.test_days }}"></div>
+<div><label>{{ t('test_gb') }}</label><input name="test_gb" type="number" step="any" value="{{ s.test_gb }}"></div>
+<div><label>{{ t('auto_delete') }}</label><input name="auto_delete_days" type="number" value="{{ s.auto_delete_days }}"></div>
+<div><label>{{ t('rate_limit') }}</label><input name="rate_limit" type="number" value="{{ s.rate_limit }}"></div></div>
+<label><input type="checkbox" name="trust_proxy" {{ 'checked' if s.trust_proxy=='1' }}> {{ t('trust_proxy') }}</label>
+<label><input type="checkbox" name="hsts" {{ 'checked' if s.hsts=='1' }}> {{ t('hsts') }}</label>
+<p><button class="btn">{{ t('save') }}</button> <a class="btn g" href="{{ url_for('backup') }}">{{ t('backups') }}</a></p></form></div>{% endif %}
 {% endblock %}

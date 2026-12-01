@@ -6,12 +6,15 @@ set -euo pipefail
 REPO="${AD_REPO:-https://github.com/vtajook/amneziawg-dashboard.git}"
 DIR=/opt/amnezia-dashboard
 PORT="${AD_PORT:-8090}"
-REBUILD=0; UPDATE=0
+REBUILD=0; UPDATE=0; NODE=0; NODE_PORT=8787; NODE_TOKEN=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) PORT="$2"; shift ;;
     --rebuild-engine) REBUILD=1 ;;
     --update) UPDATE=1 ;;
+    --node) NODE=1 ;;
+    --node-port) NODE_PORT="$2"; shift ;;
+    --token) NODE_TOKEN="$2"; shift ;;
     *) echo "unknown option $1"; exit 1 ;;
   esac; shift
 done
@@ -24,7 +27,7 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo /n
 
 say "Installing packages"
 apt-get update -y
-apt-get install -y git make gcc curl wget ca-certificates iproute2 iptables python3 python3-venv python3-pip
+apt-get install -y git make gcc curl wget ca-certificates iproute2 iptables python3 python3-venv python3-pip ethtool openssl
 
 # ---------------------------------------------------------------- engine (AmneziaWG userspace)
 if [ "$REBUILD" = 1 ] || ! command -v amneziawg-go >/dev/null; then
@@ -81,18 +84,90 @@ EOF
 sysctl --system >/dev/null 2>&1 || true
 systemctl daemon-reload
 
-# ---------------------------------------------------------------- panel code
-say "Installing panel to $DIR"
-mkdir -p "$DIR/data"
-if [ -f "$SRC_DIR/app/app.py" ] && [ "$SRC_DIR" != "$DIR" ]; then
-  cp -r "$SRC_DIR/app" "$SRC_DIR/requirements.txt" "$DIR/"
-  cp "$SRC_DIR/install.sh" "$DIR/install.sh.new" && mv "$DIR/install.sh.new" "$DIR/install.sh"
-else
+# ---------------------------------------------------------------- network tuning (RPS / UDP GRO), safe and optional
+cat > /usr/local/bin/amnezia-tune <<'EOF'
+#!/usr/bin/env bash
+DEV="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')"
+[ -n "$DEV" ] || exit 0
+ethtool -K "$DEV" rx-udp-gro-forwarding on rx-gro-list off >/dev/null 2>&1 || true
+N="$(nproc)"; MASK="$(printf '%x' $(( (1<<N) - 1 )))"
+for q in /sys/class/net/"$DEV"/queues/rx-*; do echo "$MASK" > "$q/rps_cpus" 2>/dev/null || true; done
+echo 32768 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || true
+for q in /sys/class/net/"$DEV"/queues/rx-*; do echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true; done
+exit 0
+EOF
+chmod +x /usr/local/bin/amnezia-tune
+cat > /etc/systemd/system/amnezia-tune.service <<'EOF'
+[Unit]
+Description=Amnezia network tuning
+After=network-online.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/amnezia-tune
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now amnezia-tune.service >/dev/null 2>&1 || true
+
+get_src() {  # sets SRC to a directory that contains app/, agent/, requirements.txt, install.sh
+  if [ -f "$SRC_DIR/app/app.py" ] && [ "$SRC_DIR" != "$DIR" ]; then SRC="$SRC_DIR"; return; fi
+  mkdir -p "$DIR"
   if [ -d "$DIR/.repo/.git" ]; then git -C "$DIR/.repo" pull --ff-only
   else rm -rf "$DIR/.repo"; git clone --depth 1 "$REPO" "$DIR/.repo"; fi
-  cp -r "$DIR/.repo/app" "$DIR/.repo/requirements.txt" "$DIR/"
-  cp "$DIR/.repo/install.sh" "$DIR/install.sh.new" && mv "$DIR/install.sh.new" "$DIR/install.sh"
+  SRC="$DIR/.repo"
+}
+
+# ---------------------------------------------------------------- node mode (agent only, no panel)
+if [ "$NODE" = 1 ]; then
+  say "Installing node agent"
+  get_src
+  ND=/opt/amnezia-node; mkdir -p "$ND"
+  cp "$SRC/agent/node_agent.py" "$ND/node_agent.py"
+  [ -n "$NODE_TOKEN" ] || NODE_TOKEN="$(openssl rand -hex 24)"
+  [ -f "$ND/cert.pem" ] || openssl req -x509 -newkey rsa:2048 -nodes -keyout "$ND/key.pem" -out "$ND/cert.pem" -days 3650 -subj "/CN=amnezia-node" >/dev/null 2>&1
+  chmod 600 "$ND/key.pem"
+  cat > /etc/systemd/system/amnezia-node.service <<EOF
+[Unit]
+Description=Amnezia Dashboard node agent
+After=network-online.target
+
+[Service]
+Environment=AGENT_TOKEN=$NODE_TOKEN
+Environment=AGENT_PORT=$NODE_PORT
+Environment=AGENT_CERT=$ND/cert.pem
+Environment=AGENT_KEY=$ND/key.pem
+ExecStart=/usr/bin/python3 $ND/node_agent.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload; systemctl enable --now amnezia-node; systemctl restart amnezia-node
+  if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow "$NODE_PORT/tcp" >/dev/null || true; ufw allow 443/udp >/dev/null || true; fi
+  IP="$(curl -4s --max-time 5 ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')"
+  FP="$(openssl x509 -in "$ND/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
+  say "Node ready. Add it in the panel: Nodes -> Add node"
+  echo "Address:     $IP:$NODE_PORT"
+  echo "Token:       $NODE_TOKEN"
+  echo "Fingerprint: $FP"
+  exit 0
 fi
+
+# ---------------------------------------------------------------- panel code
+say "Installing panel to $DIR"
+mkdir -p "$DIR/data" "$DIR/backups"
+if [ "$UPDATE" = 1 ] && [ -d "$DIR/app" ]; then
+  tar -czf "$DIR/backups/app-$(date +%Y%m%d-%H%M%S).tgz" -C "$DIR" app requirements.txt VERSION 2>/dev/null || true
+  ls -1t "$DIR"/backups/app-*.tgz 2>/dev/null | tail -n +6 | xargs -r rm -f
+fi
+get_src
+cp -r "$SRC/app" "$SRC/requirements.txt" "$DIR/"
+[ -f "$SRC/VERSION" ] && cp "$SRC/VERSION" "$DIR/VERSION"
+cp "$SRC/install.sh" "$DIR/install.sh.new" && mv "$DIR/install.sh.new" "$DIR/install.sh"
+if [ -d "$SRC/.git" ]; then git -C "$SRC" rev-parse HEAD > "$DIR/COMMIT" 2>/dev/null || true; fi
 python3 -m venv "$DIR/venv"
 "$DIR/venv/bin/pip" install -q --upgrade pip
 "$DIR/venv/bin/pip" install -q -r "$DIR/requirements.txt"
@@ -145,6 +220,11 @@ if [ "$UPDATE" = 0 ]; then CREDS="$(cd "$DIR/app" && AD_DATA="$DIR/data" "$DIR/v
 systemctl daemon-reload
 systemctl enable --now amnezia-dashboard
 systemctl restart amnezia-dashboard
+ok=0; for _ in $(seq 1 25); do sleep 1; if curl -fs -o /dev/null "http://127.0.0.1:$PORT/login"; then ok=1; break; fi; done
+if [ "$ok" = 0 ] && [ "$UPDATE" = 1 ]; then
+  LAST="$(ls -1t "$DIR"/backups/app-*.tgz 2>/dev/null | head -n1 || true)"
+  if [ -n "$LAST" ]; then echo "Health check failed, rolling back to $LAST"; rm -rf "$DIR/app"; tar -xzf "$LAST" -C "$DIR"; systemctl restart amnezia-dashboard; fi
+fi
 IP="$(curl -4s --max-time 5 ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')"
 
 say "Done"

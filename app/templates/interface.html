@@ -1,7 +1,8 @@
 {% extends "base.html" %}{% block body %}
-<div class="top"><h1 style="margin:0"><span class="dot {{ 'on' if i.up }}"></span>{{ i.name }}</h1><a class="btn g s" href="{{ url_for('interfaces') }}">← {{ t('back') }}</a></div>
+<div class="top"><h1 style="margin:0"><span class="dot {{ 'on' if i.up }}"></span>{% if i.node %}<span class="mut">{{ i.node.name }} / </span>{% endif %}{{ i.name }}</h1><a class="btn g s" href="{{ url_for('interfaces') }}">← {{ t('back') }}</a></div>
 <div class="card">
 <form method="post" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="{{ 'stop' if i.up else 'start' }}"><button class="btn s {{ 'g' if i.up else 'o' }}">{{ t('stop') if i.up else t('start') }}</button></form>
+<form method="post" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="delete_expired"><button class="btn s g" data-confirm="{{ t('confirm') }}">{{ t('delete_expired') }}</button></form>
 <form method="post" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="delete"><button class="btn s d" data-confirm="{{ t('confirm') }}">{{ t('delete') }}</button></form></div>
 <div class="card"><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="save"><div class="row">
 <div><label>{{ t('subnet') }}</label><input name="address" value="{{ i.address }}" class="ltr"><div class="mut" style="font-size:12px">{{ t('resize_hint') }}</div></div>

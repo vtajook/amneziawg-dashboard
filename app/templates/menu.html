@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('menu') }}</h1>
+<div class="grid">{% for ep,k,ic in items %}<a class="card" style="text-align:center;margin:0" href="{{ url_for(ep) }}"><div style="font-size:26px">{{ ic }}</div>{{ t(k) }}</a>{% endfor %}</div>
+<p style="margin-top:16px"><a class="btn g" href="/lang/{{ 'en' if L=='fa' else 'fa' }}">{{ t('en') if L=='fa' else t('fa') }}</a> <a class="btn g" href="#" onclick="toggleTheme();return false">◐</a> <a class="btn g" href="{{ url_for('logout') }}">{{ t('logout') }}</a></p>
+{% endblock %}
