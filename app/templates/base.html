@@ -7,7 +7,7 @@
 {% macro logo() %}<svg viewBox="0 0 40 40"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b73ff"/><stop offset="1" stop-color="#27d3f0"/></linearGradient></defs><path d="M20 3 35 11.5v17L20 37 5 28.5v-17z" fill="url(#lg)"/><path d="M11 22c3-6 5-6 9 0s6 6 9 0" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></svg>{% endmacro %}
 {% if user %}
 {% set adm = user.role=='admin' %}
-{% set items = ([('index','dashboard','◈'),('peers','peers','◉'),('interfaces','interfaces','⛭'),('nodes_page','nodes','⛁'),('plans','plans','❖'),('resellers','resellers','♜'),('apikeys','apikeys','⚿'),('backup','backups','⛃'),('update_page','update_center','⇪'),('audit_page','audit','☰'),('settings','settings','⚙')] if adm else [('index','dashboard','◈'),('peers','peers','◉'),('my_ledger','ledger','❖'),('settings','settings','⚙')]) %}
+{% set items = ([('index','dashboard','◈'),('peers','peers','◉'),('groups','groups','⧉'),('interfaces','interfaces','⛭'),('nodes_page','nodes','⛁'),('traffic_control','traffic_control','⛔'),('health_page','health','✚'),('plans','plans','❖'),('resellers','resellers','♜'),('apikeys','apikeys','⚿'),('backup','backups','⛃'),('update_page','update_center','⇪'),('audit_page','audit','☰'),('settings','settings','⚙')] if adm else [('index','dashboard','◈'),('peers','peers','◉'),('groups','groups','⧉'),('my_ledger','ledger','❖'),('settings','settings','⚙')]) %}
 {% set tabs = ([('index','dashboard','◈'),('peers','peers','◉'),('interfaces','interfaces','⛭'),('settings','settings','⚙')] if adm else items) %}
 <div class="shell">
 <aside class="side"><div class="brand">{{ logo() }}<span>{{ title }}</span></div>

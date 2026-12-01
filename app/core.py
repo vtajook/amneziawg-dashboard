@@ -10,6 +10,7 @@ from collections import defaultdict, deque
 import backup
 import db
 import engine
+import trafficctl
 
 GB = 1024 ** 3
 _recent = defaultdict(lambda: deque(maxlen=64))  # peer_id -> (ts, ip)
@@ -21,10 +22,23 @@ def now():
 
 
 # ---------------------------------------------------------------- peer state
+_group_over = set()
+
+
+def refresh_groups():
+    """Groups (multi-location subscriptions) share one volume; mark groups over quota."""
+    global _group_over
+    rows = db.q("""SELECT s.id, s.quota_bytes q, COALESCE(SUM(p.used_rx+p.used_tx),0) u FROM subs s
+                   LEFT JOIN peers p ON p.sub_id=s.id GROUP BY s.id""")
+    _group_over = {r["id"] for r in rows if r["q"] and r["u"] >= r["q"]}
+
+
 def peer_state(p, t=None):
     t = t or now()
     if not p["enabled"]:
         return "disabled"
+    if p.get("sub_id") and p["sub_id"] in _group_over:
+        return "quota"
     if p.get("blocked_until", 0) > t or p["flagged"] == 1:
         return "flagged"
     if p["expire_at"] and t > p["expire_at"]:
@@ -35,6 +49,7 @@ def peer_state(p, t=None):
 
 
 def sync_iface(iface_id):
+    refresh_groups()
     iface = db.get_iface(iface_id)
     if not iface:
         return False, "no such interface"
@@ -213,6 +228,7 @@ def delete_interface(iid):
 # ---------------------------------------------------------------- monitor
 def monitor_tick():
     t = now()
+    refresh_groups()
     mode = db.get_setting("single_user", "off")
     su_ips = int(db.get_setting("su_ips", "3"))
     su_window = int(db.get_setting("su_window", "600"))
@@ -326,6 +342,7 @@ def _loop():
         try:
             monitor_tick()
             backup.scheduled_tick()
+            trafficctl.tick()
             _alerts()
             if time.time() - last_clean > 3600:
                 last_clean = time.time()
@@ -340,6 +357,8 @@ def start_monitor():
     if not _monitor_started:
         _monitor_started = True
         threading.Thread(target=_loop, daemon=True).start()
+        import bot
+        bot.start()
 
 
 def stats(owner_id=None):
@@ -392,3 +411,73 @@ def traffic_summary():
     series = [by.get(d, 0) for d in days]
     return {"today": by.get(today, 0), "yesterday": by.get(days[-2], 0), "week": sum(series[-7:]), "month": sum(series),
             "total": sum(by.values()), "days": days, "series": series}
+
+
+# ---------------------------------------------------------------- groups (multi-location subscription, shared volume/time)
+def create_group(owner_id, iface_ids, name, days=0, gb=0, note="", cfg_type="", endpoint_override=""):
+    t = now()
+    token = secrets.token_urlsafe(18)
+    sid = db.x("INSERT INTO subs(token,name,owner_id,quota_bytes,expire_at,created) VALUES(?,?,?,?,?,?)",
+               (token, name, owner_id, _quota(gb), t + int(days) * 86400 if days else 0, t))
+    for iid in iface_ids:
+        iface = db.get_iface(iid)
+        ps = create_peers(iid, ["%s-%s" % (name, iface["name"])], owner_id, 0, 0, False, note, endpoint_override, 0,
+                          sync=False, cfg_type=cfg_type)
+        db.x("UPDATE peers SET sub_id=?, expire_at=? WHERE id=?", (sid, t + int(days) * 86400 if days else 0, ps[0]["id"]))
+    for iid in iface_ids:
+        sync_iface(iid)
+    return sid
+
+
+def group_members(sid):
+    return db.q("SELECT * FROM peers WHERE sub_id=? ORDER BY id", (sid,))
+
+
+def _sync_members(sid):
+    for i in {p["interface_id"] for p in group_members(sid)}:
+        sync_iface(i)
+
+
+def renew_group(sid, days=0, gb=None, reset_usage=True):
+    s = db.q("SELECT * FROM subs WHERE id=?", (sid,), one=True)
+    exp = s["expire_at"]
+    if days:
+        exp = max(now(), exp or 0) + int(days) * 86400
+    quota = _quota(gb) if gb is not None else s["quota_bytes"]
+    db.x("UPDATE subs SET expire_at=?, quota_bytes=? WHERE id=?", (exp, quota, sid))
+    db.x("UPDATE peers SET expire_at=? WHERE sub_id=?", (exp, sid))
+    if reset_usage:
+        db.x("UPDATE peers SET used_rx=0, used_tx=0, flagged=0, blocked_until=0, strikes=0 WHERE sub_id=?", (sid,))
+    _sync_members(sid)
+
+
+def set_group_enabled(sid, on):
+    db.x("UPDATE subs SET enabled=? WHERE id=?", (1 if on else 0, sid))
+    db.x("UPDATE peers SET enabled=? WHERE sub_id=?", (1 if on else 0, sid))
+    _sync_members(sid)
+
+
+def delete_group(sid):
+    ifs = {p["interface_id"] for p in group_members(sid)}
+    db.x("DELETE FROM peers WHERE sub_id=?", (sid,))
+    db.x("DELETE FROM subs WHERE id=?", (sid,))
+    for i in ifs:
+        sync_iface(i)
+
+
+def group_view(s):
+    ms = group_members(s["id"])
+    t = now()
+    s["used"] = sum(p["used_rx"] + p["used_tx"] for p in ms)
+    s["members"] = ms
+    s["days_left"] = int((s["expire_at"] - t) / 86400) if s["expire_at"] else None
+    if not s["enabled"]:
+        s["state"] = "disabled"
+    elif s["expire_at"] and t > s["expire_at"]:
+        s["state"] = "expired"
+    elif s["quota_bytes"] and s["used"] >= s["quota_bytes"]:
+        s["state"] = "quota"
+    else:
+        s["state"] = "active"
+    s["online"] = any(p["last_handshake"] and t - p["last_handshake"] < 180 for p in ms)
+    return s

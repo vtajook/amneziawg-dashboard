@@ -30,11 +30,12 @@ CREATE TABLE IF NOT EXISTS peers(
   used_tx INTEGER DEFAULT 0, last_rx INTEGER DEFAULT 0, last_tx INTEGER DEFAULT 0,
   last_handshake INTEGER DEFAULT 0, last_endpoint TEXT DEFAULT '', endpoint_override TEXT DEFAULT '',
   flagged INTEGER DEFAULT 0, plan_id INTEGER DEFAULT 0, cfg_type TEXT DEFAULT '', blocked_until INTEGER DEFAULT 0,
-  strikes INTEGER DEFAULT 0, is_test INTEGER DEFAULT 0);
+  strikes INTEGER DEFAULT 0, is_test INTEGER DEFAULT 0, sub_id INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_peers_if ON peers(interface_id);
 CREATE INDEX IF NOT EXISTS idx_peers_owner ON peers(owner_id);
 CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY, name TEXT, key_hash TEXT UNIQUE, created INTEGER, last_used INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS nodes(id INTEGER PRIMARY KEY, name TEXT, url TEXT, token TEXT, fingerprint TEXT DEFAULT '', enabled INTEGER DEFAULT 1, created INTEGER);
+CREATE TABLE IF NOT EXISTS subs(id INTEGER PRIMARY KEY, token TEXT UNIQUE, name TEXT, owner_id INTEGER, quota_bytes INTEGER DEFAULT 0, expire_at INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, created INTEGER);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts INTEGER, user TEXT, action TEXT, detail TEXT, peer_id INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS traffic_daily(day TEXT, iface_id INTEGER, rx INTEGER DEFAULT 0, tx INTEGER DEFAULT 0, PRIMARY KEY(day, iface_id));
 CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER, balance_after INTEGER, note TEXT, ts INTEGER);
@@ -56,7 +57,7 @@ def init():
     for stmt in ("ALTER TABLE peers ADD COLUMN cfg_type TEXT DEFAULT ''",
                  "ALTER TABLE interfaces ADD COLUMN node_id INTEGER DEFAULT 0",
                  "ALTER TABLE peers ADD COLUMN blocked_until INTEGER DEFAULT 0", "ALTER TABLE peers ADD COLUMN strikes INTEGER DEFAULT 0",
-                 "ALTER TABLE peers ADD COLUMN is_test INTEGER DEFAULT 0", "ALTER TABLE audit ADD COLUMN peer_id INTEGER DEFAULT 0",
+                 "ALTER TABLE peers ADD COLUMN is_test INTEGER DEFAULT 0", "ALTER TABLE peers ADD COLUMN sub_id INTEGER DEFAULT 0", "ALTER TABLE audit ADD COLUMN peer_id INTEGER DEFAULT 0",
                  "ALTER TABLE users ADD COLUMN price_month INTEGER DEFAULT 0", "ALTER TABLE users ADD COLUMN price_gb INTEGER DEFAULT 0",
                  "ALTER TABLE users ADD COLUMN price_extra_month INTEGER DEFAULT 0", "ALTER TABLE users ADD COLUMN allowed_ifaces TEXT DEFAULT ''",
                  "ALTER TABLE users ADD COLUMN api_key_hash TEXT DEFAULT ''", "ALTER TABLE users ADD COLUMN max_tests INTEGER DEFAULT 3",

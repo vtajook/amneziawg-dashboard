@@ -15,6 +15,7 @@
 <div><label>{{ t('tg_chat') }}</label><input name="tg_chat" class="ltr" value="{{ s.tg_chat }}"></div></div>
 <label><input type="checkbox" name="backup_tg" {{ 'checked' if s.backup_tg=='1' }}> {{ t('tg_backup') }}</label>
 <label><input type="checkbox" name="tg_alerts" {{ 'checked' if s.tg_alerts=='1' }}> {{ t('tg_alerts') }}</label>
+<label><input type="checkbox" name="tg_bot" {{ 'checked' if s.tg_bot=='1' }}> {{ t('tg_bot') }}</label>
 <label><input type="checkbox" name="tg_test"> {{ t('tg_test') }}</label>
 <p><button class="btn">{{ t('save') }}</button></p></form></div>
 {% endblock %}

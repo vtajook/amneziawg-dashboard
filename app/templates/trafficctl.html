@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('traffic_control') }}</h1>
+<div class="card"><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label><input type="checkbox" name="tc_enabled" {{ 'checked' if s.tc_enabled=='1' }}> {{ t('tc_enable') }}</label>
+<label>{{ t('tc_ips') }}</label><textarea name="tc_ips" rows="4" class="ltr">{{ s.tc_ips }}</textarea>
+<label>{{ t('tc_domains') }}</label><textarea name="tc_domains" rows="4" class="ltr">{{ s.tc_domains }}</textarea>
+<label>{{ t('tc_countries') }}</label><input name="tc_countries" class="ltr" value="{{ s.tc_countries }}">
+<p><button class="btn">{{ t('apply') }}</button></p></form>
+<div class="mut">{{ t('tc_status') }}: {{ st.count }}{% if st.last %} · {{ t('tc_last') }}: {{ fmt_date(st.last, True) }}{% endif %}</div>{% if st.err %}<div class="flash err" style="margin-top:10px">{{ st.err }}</div>{% endif %}</div>
+{% endblock %}

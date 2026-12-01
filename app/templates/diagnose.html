@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block body %}
+<div class="top"><h1 style="margin:0">{{ t('diagnose') }}: {{ p.name }}</h1><a class="btn g s" href="{{ url_for('peer_page', pid=p.id) }}">← {{ t('back') }}</a></div>
+<div class="card"><table>{% for s,x in res %}<tr><td><span class="bd {{ 'active' if s=='ok' else 'expired' }}">{{ s }}</span></td><td>{{ x }}</td></tr>{% endfor %}</table></div>
+{% endblock %}

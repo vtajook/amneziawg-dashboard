@@ -221,7 +221,25 @@ sub_volume_left=Volume left
 sub_expired=This subscription is not active. Contact support.
 nodes_empty=No nodes yet
 ok_label=OK
-exit_imp=Return"""
+exit_imp=Return
+groups=Multi-location subscriptions
+new_group=New multi-location subscription
+group_hint=One customer, one link, one config per interface. Volume and time are shared.
+members=Configs
+choose_ifaces=Choose interfaces
+shared_volume=Shared volume
+traffic_control=Traffic control
+tc_enable=Block the destinations below for all VPN users
+tc_ips=IPs / CIDRs (one per line)
+tc_domains=Domains (resolved every 30 min)
+tc_countries=Countries (2-letter codes, e.g. ir, cn)
+tc_status=Blocked entries
+tc_last=Last applied
+health=Health center
+fix=Fix
+fix_all=Fix all safe issues
+diagnose=Diagnose
+tg_bot=Enable Telegram management bot (commands from the chat id above)"""
 
 _FA = """dashboard=داشبورد
 peers=اکانت‌ها
@@ -444,7 +462,25 @@ sub_volume_left=حجم باقی‌مانده
 sub_expired=این اشتراک فعال نیست. با پشتیبانی تماس بگیرید.
 nodes_empty=هنوز نودی نیست
 ok_label=باشه
-exit_imp=بازگشت"""
+exit_imp=بازگشت
+groups=اشتراک چندلوکیشنی
+new_group=اشتراک چندلوکیشنی جدید
+group_hint=یک مشتری، یک لینک، برای هر اینترفیس یک کانفیگ. حجم و زمان مشترک است.
+members=کانفیگ‌ها
+choose_ifaces=اینترفیس‌ها را انتخاب کن
+shared_volume=حجم مشترک
+traffic_control=کنترل ترافیک
+tc_enable=مسدود کردن مقصدهای زیر برای همه کاربران
+tc_ips=آی‌پی / CIDR (هر خط یکی)
+tc_domains=دامنه‌ها (هر ۳۰ دقیقه دوباره resolve می‌شود)
+tc_countries=کشورها (کد ۲ حرفی، مثلاً ir, cn)
+tc_status=تعداد مقصد مسدود
+tc_last=آخرین اعمال
+health=مرکز عیب‌یابی
+fix=رفع
+fix_all=رفع همه موارد امن
+diagnose=عیب‌یابی
+tg_bot=فعال‌سازی ربات مدیریتی تلگرام (دستورها از چت بالا)"""
 
 
 def _parse(s):

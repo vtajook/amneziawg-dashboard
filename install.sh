@@ -27,7 +27,7 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo /n
 
 say "Installing packages"
 apt-get update -y
-apt-get install -y git make gcc curl wget ca-certificates iproute2 iptables python3 python3-venv python3-pip ethtool openssl
+apt-get install -y git make gcc curl wget ca-certificates iproute2 iptables ipset python3 python3-venv python3-pip ethtool openssl
 
 # ---------------------------------------------------------------- engine (AmneziaWG userspace)
 if [ "$REBUILD" = 1 ] || ! command -v amneziawg-go >/dev/null; then

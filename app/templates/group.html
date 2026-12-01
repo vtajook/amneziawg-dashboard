@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block body %}
+{% macro act(a, label, cls='g', conf=False) %}<form method="post" action="{{ url_for('group_do', sid=s.id) }}" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="{{ a }}"><button class="btn s {{ cls }}" {% if conf %}data-confirm="{{ t('confirm') }}"{% endif %}>{{ label }}</button></form>{% endmacro %}
+<div class="top"><h1 style="margin:0"><span class="dot {{ 'on' if s.online }}"></span>{{ s.name }}</h1><a class="btn g s" href="{{ url_for('groups') }}">← {{ t('back') }}</a></div>
+<div class="card"><div class="grid">
+<div class="stat"><span>{{ t('status') }}</span><b style="font-size:18px">{{ t(s.state) }}</b></div>
+<div class="stat"><span>{{ t('used') }}</span><b style="font-size:18px" class="ltr">{{ fmt_bytes(s.used) }}</b></div>
+<div class="stat"><span>{{ t('expires') }}</span><b style="font-size:18px">{% if s.expire_at %}{{ fmt_date(s.expire_at) }}{% else %}∞{% endif %}</b></div></div>
+{% if s.quota_bytes %}<div class="bar" style="margin-top:12px"><i style="width:{{ [100, (s.used*100/s.quota_bytes)|int]|min }}%"></i></div><div class="mut ltr" style="font-size:12px;margin-top:4px">{{ fmt_bytes(s.used) }} / {{ fmt_bytes(s.quota_bytes) }}</div>{% endif %}
+<p>{{ act('disable' if s.enabled else 'enable', t('disable') if s.enabled else t('enable')) }} {% if user.role=='admin' or user.can_delete %}{{ act('delete', t('delete'), 'd', True) }}{% endif %}</p>
+<label>{{ t('open_link') }}</label><div style="display:flex;gap:6px"><input id="lnk" readonly class="ltr" value="{{ link }}"><button class="btn s" type="button" data-copy="#lnk">{{ t('copy') }}</button></div></div>
+<div class="card tw"><h2>{{ t('members') }}</h2><table>{% for p in s.members %}<tr><td><a href="{{ url_for('peer_page', pid=p.id) }}">{{ p.name }}</a></td><td>{% if p.iface and p.iface.node %}{{ p.iface.node.name }}/{% endif %}{{ p.iface.name if p.iface }}</td><td class="ltr">{{ p.ip }}</td><td class="ltr">{{ fmt_bytes(p.used_rx+p.used_tx) }}</td></tr>{% endfor %}</table></div>
+{% if user.role=='admin' or user.can_renew %}<div class="card"><h2>{{ t('renew') }}</h2><form method="post" action="{{ url_for('group_do', sid=s.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="renew"><div class="row">
+<div><label>{{ t('plan') }}</label><select name="plan_id"><option value="">{{ t('none') }}</option>{% for p in plans %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select></div>
+<div><label>{{ t('days') }}</label><input name="days" type="number" value="30"></div><div><label>{{ t('shared_volume') }} (GB, 0 = {{ t('unlimited') }}, {{ t('none') }} = keep)</label><input name="gb" type="number" step="any" placeholder="-"></div></div>
+<p><button class="btn o">{{ t('renew') }}</button></p></form></div>{% endif %}
+{% endblock %}

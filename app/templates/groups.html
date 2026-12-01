@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('groups') }}</h1>
+<details class="card" {{ 'open' if not rows }}><summary>＋ {{ t('new_group') }}</summary><div class="mut" style="margin:8px 0">{{ t('group_hint') }}</div>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><div class="row">
+<div><label>{{ t('name') }}</label><input name="name" required></div>
+<div><label>{{ t('plan') }}</label><select name="plan_id">{% if user.role=='admin' or user.price_month or user.price_gb %}<option value="0">{{ t('none') }}</option>{% endif %}{% for p in plans %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select></div>
+<div><label>{{ t('days') }}</label><input name="days" type="number" value="30"></div>
+<div><label>{{ t('shared_volume') }} (GB, 0 = {{ t('unlimited') }})</label><input name="gb" type="number" step="any" value="0"></div>
+<div><label>{{ t('cfg_type') }}</label><select name="cfg_type"><option value="">{{ t('default_type') }}</option>{% for c in cfg_types %}<option value="{{ c }}">{{ t('t_'+c) }}</option>{% endfor %}</select></div>
+<div><label>{{ t('note') }}</label><input name="note"></div></div>
+<label>{{ t('choose_ifaces') }}</label>{% for i in ifaces %}<label style="display:inline-block;margin-inline-end:14px"><input type="checkbox" name="iface" value="{{ i.id }}"> {% if i.node %}{{ i.node.name }}/{% endif %}{{ i.name }}</label>{% endfor %}
+<p><button class="btn">{{ t('create') }}</button></p></form></details>
+<div class="card tw"><table><tr><th>{{ t('name') }}</th><th>{{ t('members') }}</th><th>{{ t('status') }}</th><th>{{ t('used') }}</th><th>{{ t('expires') }}</th></tr>
+{% for s in rows %}<tr><td><span class="dot {{ 'on' if s.online }}"></span><a href="{{ url_for('group_page', sid=s.id) }}">{{ s.name }}</a></td><td>{{ s.members|length }}</td><td><span class="bd {{ s.state }}">{{ t(s.state) }}</span></td>
+<td class="ltr">{{ fmt_bytes(s.used) }}{% if s.quota_bytes %} / {{ fmt_bytes(s.quota_bytes) }}{% endif %}</td><td>{% if s.expire_at %}{{ fmt_date(s.expire_at) }} <span class="mut">({{ s.days_left }})</span>{% else %}{{ t('unlimited') }}{% endif %}</td></tr>{% endfor %}</table></div>
+{% endblock %}

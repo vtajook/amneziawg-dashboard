@@ -9,7 +9,7 @@
 <div class="stat"><span>{{ t('ip') }}</span><b style="font-size:18px" class="ltr">{{ p.ip }}</b></div></div>
 {% if p.quota_bytes %}<div class="bar" style="margin-top:12px"><i style="width:{{ [100, (p.used*100/p.quota_bytes)|int]|min }}%"></i></div><div class="mut ltr" style="font-size:12px;margin-top:4px">{{ fmt_bytes(p.used) }} / {{ fmt_bytes(p.quota_bytes) }}</div>{% endif %}
 <p class="mut">{{ t('last_seen') }}: {{ fmt_date(p.last_handshake, True) if p.last_handshake else t('never') }} <span class="ltr">{{ p.last_endpoint }}</span><br>{{ t('endpoint') }}: <span class="ltr">{{ ep }}</span> · {{ t('interface') }}: {{ iface.name }}</p>
-<div>{{ act('disable' if p.enabled else 'enable', t('disable') if p.enabled else t('enable'), 'g') }} {{ act('reset', t('reset_usage')) }} {{ act('regen', t('regen_keys'), 'g', True) }}
+<div>{{ act('disable' if p.enabled else 'enable', t('disable') if p.enabled else t('enable'), 'g') }} {{ act('reset', t('reset_usage')) }} <a class="btn s g" href="{{ url_for('peer_diagnose', pid=p.id) }}">{{ t('diagnose') }}</a> {{ act('regen', t('regen_keys'), 'g', True) }}
 {% if user.role=='admin' or user.can_delete %}{{ act('delete', t('delete'), 'd', True) }}{% endif %}</div></div>
 
 <div class="card"><h2>{{ t('config') }}</h2>

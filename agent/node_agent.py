@@ -20,7 +20,7 @@ PORT = int(os.environ.get("AGENT_PORT", "8787"))
 CONF_DIR = os.environ.get("AWG_CONF_DIR", "/etc/amnezia/amneziawg")
 DRY = os.environ.get("AWG_DRY_RUN") == "1"
 NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,15}$")
-VERSION = "1"
+VERSION = "2"
 
 
 def run(cmd, timeout=60):
@@ -112,9 +112,58 @@ def op_delete_conf(a):
     return True
 
 
+BLOCK_SCRIPT = r"""
+set -e
+ipset create ad_block hash:net family inet maxelem 400000 -exist
+ipset create ad_block_new hash:net family inet maxelem 400000 -exist
+ipset flush ad_block_new
+ipset restore -exist < "$1"
+ipset swap ad_block_new ad_block
+ipset destroy ad_block_new
+iptables -N AD_BLOCK 2>/dev/null || true
+iptables -F AD_BLOCK
+iptables -A AD_BLOCK -m set --match-set ad_block dst -j DROP
+iptables -C FORWARD -i awg+ -j AD_BLOCK 2>/dev/null || iptables -I FORWARD 1 -i awg+ -j AD_BLOCK
+"""
+
+
+def op_block_apply(a):
+    cidrs = [c for c in a.get("cidrs", []) if re.fullmatch(r"[0-9./]{7,18}", str(c))]
+    if DRY:
+        return {"count": len(cidrs)}
+    path = "/tmp/ad_block.restore"
+    with open(path, "w") as f:
+        f.write("".join("add ad_block_new %s\n" % c for c in cidrs))
+    r = subprocess.run(["bash", "-c", BLOCK_SCRIPT, "x", path], capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip())
+    return {"count": len(cidrs)}
+
+
+def op_fix(a):
+    what = a.get("what")
+    if what == "ip_forward":
+        r = run(["sysctl", "-w", "net.ipv4.ip_forward=1"])
+        return {"ok": r.returncode == 0}
+    raise ValueError("unknown fix")
+
+
+def op_health(a):
+    out = {"ip_forward": False, "awg": bool(subprocess.run(["which", "awg"], capture_output=True).returncode == 0),
+           "awg_go": bool(subprocess.run(["which", "amneziawg-go"], capture_output=True).returncode == 0)}
+    try:
+        out["ip_forward"] = open("/proc/sys/net/ipv4/ip_forward").read().strip() == "1"
+    except OSError:
+        pass
+    if not DRY:
+        r = run(["iptables-save", "-t", "nat"])
+        out["nat"] = r.stdout
+    return out
+
+
 OPS = {"info": op_info, "write_conf": op_write_conf, "is_up": op_is_up, "up": _svc("up"), "down": _svc("down"),
        "restart": _svc("restart"), "syncconf": op_syncconf, "dump": op_dump, "journal": op_journal,
-       "delete_conf": op_delete_conf}
+       "delete_conf": op_delete_conf, "block_apply": op_block_apply, "fix": op_fix, "health": op_health}
 
 
 class H(http.server.BaseHTTPRequestHandler):

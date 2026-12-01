@@ -20,7 +20,9 @@ import db
 import engine
 import i18n
 import nodes
+import health
 import totp
+import trafficctl
 import backup as bk
 
 try:
@@ -536,7 +538,7 @@ def backup():
             elif a == "settings":
                 for k in ("backup_interval_h", "backup_keep", "tg_token", "tg_chat"):
                     db.set_setting(k, f.get(k, "").strip())
-                for k in ("backup_tg", "tg_alerts"):
+                for k in ("backup_tg", "tg_alerts", "tg_bot"):
                     db.set_setting(k, "1" if f.get(k) else "0")
                 _sc.clear()
                 if f.get("tg_test"):
@@ -550,7 +552,7 @@ def backup():
 
 
 def _backup_settings():
-    return {k: db.get_setting(k, d) for k, d in (("backup_interval_h", "0"), ("backup_keep", "10"), ("tg_token", ""), ("tg_chat", ""), ("backup_tg", "1"), ("tg_alerts", "1"))}
+    return {k: db.get_setting(k, d) for k, d in (("backup_interval_h", "0"), ("backup_keep", "10"), ("tg_token", ""), ("tg_chat", ""), ("backup_tg", "1"), ("tg_alerts", "1"), ("tg_bot", "0"))}
 
 
 @app.route("/backup/download/<name>")
@@ -641,6 +643,156 @@ def sub_page(token):
     if l in ("fa", "en"):
         resp.set_cookie("lang", l, max_age=86400 * 365)
     return resp
+
+
+# ---------------------------------------------------------------- groups (multi-location subscriptions)
+def own_group(sid):
+    s = db.q("SELECT * FROM subs WHERE id=?", (sid,), one=True)
+    if not s or (g.user["role"] != "admin" and s["owner_id"] != g.user["id"]):
+        abort(404)
+    return s
+
+
+def _group_cost(user, plan, days, gb):
+    if user["role"] == "admin":
+        return 0
+    if plan:
+        return plan["reseller_price"]
+    if user["price_month"] or user["price_gb"]:
+        if not days:
+            raise ValueError("days required")
+        return core.price_for(user, days, gb)
+    raise ValueError("price list not set, ask the admin")
+
+
+@app.route("/groups", methods=["GET", "POST"])
+@login_required
+def groups():
+    if request.method == "POST":
+        f, u = request.form, g.user
+        try:
+            ids = [int(x) for x in f.getlist("iface") if x.isdigit()]
+            allowed = {i["id"] for i in allowed_ifaces(u)}
+            if len(ids) < 1 or not set(ids) <= allowed:
+                raise ValueError("choose interfaces")
+            plan = db.q("SELECT * FROM plans WHERE id=?", (int(f["plan_id"]),), one=True) if f.get("plan_id", "0") not in ("", "0") else None
+            days, gb = (plan["days"], plan["gb"]) if plan else (int(f.get("days") or 0), float(f.get("gb") or 0))
+            cost = _group_cost(u, plan, days, gb)
+            if u["role"] != "admin":
+                have = db.q("SELECT COUNT(*) c FROM peers WHERE owner_id=?", (u["id"],), one=True)["c"]
+                if u["max_peers"] and have + len(ids) > u["max_peers"]:
+                    raise ValueError("account limit reached")
+            charge(u, cost, "group %s" % f.get("name", ""))
+            sid = core.create_group(u["id"], ids, (f.get("name") or "user").strip()[:60], days, gb, f.get("note", ""), f.get("cfg_type", ""))
+            db.audit(u["username"], "create-group", f.get("name", ""))
+            return redirect(url_for("group_page", sid=sid))
+        except Exception as e:
+            msg(str(e), "err")
+        return redirect(url_for("groups"))
+    rows = db.q("SELECT * FROM subs" + ("" if g.user["role"] == "admin" else " WHERE owner_id=%d" % g.user["id"]) + " ORDER BY id DESC")
+    return render_template("groups.html", rows=[core.group_view(s) for s in rows], ifaces=allowed_ifaces(g.user),
+                           plans=db.q("SELECT * FROM plans WHERE active=1 ORDER BY id"), cfg_types=list(engine.CFG_TYPES))
+
+
+@app.route("/groups/<int:sid>")
+@login_required
+def group_page(sid):
+    s = core.group_view(own_group(sid))
+    ifs = {i["id"]: i for i in db.all_ifaces()}
+    for p in s["members"]:
+        p["iface"] = ifs.get(p["interface_id"])
+    return render_template("group.html", s=s, link=public_base() + "/g/" + s["token"], plans=db.q("SELECT * FROM plans WHERE active=1 ORDER BY id"))
+
+
+@app.route("/groups/<int:sid>/do", methods=["POST"])
+@login_required
+def group_do(sid):
+    s, f, a = own_group(sid), request.form, request.form.get("a")
+    adm = g.user["role"] == "admin"
+    try:
+        if a in ("enable", "disable"):
+            core.set_group_enabled(sid, a == "enable")
+        elif a == "delete":
+            if not adm and not g.user["can_delete"]:
+                abort(403)
+            core.delete_group(sid)
+            return redirect(url_for("groups"))
+        elif a == "renew":
+            if not adm and not g.user["can_renew"]:
+                abort(403)
+            gbv = float(f["gb"]) if f.get("gb", "") != "" else None
+            plan = db.q("SELECT * FROM plans WHERE id=?", (int(f["plan_id"]),), one=True) if f.get("plan_id") else None
+            days = plan["days"] if plan else int(f.get("days") or 0)
+            if plan:
+                gbv = plan["gb"]
+            if not adm:
+                charge(g.user, _group_cost(g.user, plan, days, gbv or 0), "renew group %s" % s["name"])
+            core.renew_group(sid, days, gbv, True)
+            db.audit(g.user["username"], "renew-group", s["name"])
+        msg(i18n.make_t(g.lang)("saved"))
+    except Exception as e:
+        msg(str(e), "err")
+    return redirect(url_for("group_page", sid=sid))
+
+
+@app.route("/g/<token>")
+def group_sub(token):
+    s = db.q("SELECT * FROM subs WHERE token=?", (token,), one=True) or abort(404)
+    s = core.group_view(s)
+    l = request.args.get("lang")
+    lg = l if l in ("fa", "en") else g.lang
+    items = []
+    for p in s["members"]:
+        p = peer_view(dict(p))
+        iface = db.get_iface(p["interface_id"])
+        conf = engine.render_client_conf(iface, p)
+        items.append(dict(name=iface["name"], node=iface["node"]["name"] if iface.get("node") else "", conf=conf, qr=qr_svg(conf), token=p["token"]))
+    resp = Response(render_template("gsub.html", s=s, items=items, L=lg, t=i18n.make_t(lg), fmt_date=lambda ts: i18n.fmt_date(ts, lg)))
+    if l in ("fa", "en"):
+        resp.set_cookie("lang", l, max_age=86400 * 365)
+    return resp
+
+
+@app.route("/health", methods=["GET", "POST"])
+@admin_required
+def health_page():
+    if request.method == "POST":
+        if request.form.get("a") == "fixall":
+            n = 0
+            for c in health.run_checks():
+                if c["fix"] and c["status"] != "ok":
+                    ok, m = health.fix(c["fix"])
+                    n += 1 if ok else 0
+            msg("fixed: %d" % n)
+        else:
+            ok, m = health.fix(request.form.get("fix", ""))
+            msg(m or "ok", "ok" if ok else "err")
+        return redirect(url_for("health_page"))
+    return render_template("health.html", checks=health.run_checks())
+
+
+@app.route("/peers/<int:pid>/diagnose")
+@login_required
+def peer_diagnose(pid):
+    p = own_peer(pid)
+    return render_template("diagnose.html", p=p, res=health.diagnose_peer(p))
+
+
+@app.route("/traffic-control", methods=["GET", "POST"])
+@admin_required
+def traffic_control():
+    if request.method == "POST":
+        f = request.form
+        for k in ("tc_ips", "tc_domains", "tc_countries"):
+            db.set_setting(k, f.get(k, "").strip())
+        db.set_setting("tc_enabled", "1" if f.get("tc_enabled") else "0")
+        ok = trafficctl.apply_all()
+        db.audit(g.user["username"], "traffic-control", "enabled" if f.get("tc_enabled") else "disabled")
+        msg("applied" if ok else "applied with errors, see below", "ok" if ok else "err")
+        return redirect(url_for("traffic_control"))
+    s = {k: db.get_setting(k, "") for k in ("tc_ips", "tc_domains", "tc_countries")}
+    s["tc_enabled"] = db.get_setting("tc_enabled", "0")
+    return render_template("trafficctl.html", s=s, st=trafficctl.status())
 
 
 @app.route("/nodes", methods=["GET", "POST"])
@@ -1082,6 +1234,69 @@ def api_action(ref, action):
     else:
         raise ValueError("unknown action")
     return jsonify(ok=True, peer=peer_json(db.q("SELECT * FROM peers WHERE id=?", (p["id"],), one=True), True))
+
+
+@app.route("/api/v1/groups", methods=["POST"])
+@api_auth
+def api_group_create():
+    j, u = request.get_json(force=True, silent=True) or {}, g.api_user
+    names = j.get("interfaces") or []
+    ifs = [db.get_iface_by_name(str(n)) for n in names] if names else allowed_ifaces(u)
+    ifs = [i for i in ifs if i and i["id"] in {x["id"] for x in allowed_ifaces(u)}]
+    if not ifs:
+        raise ValueError("no interfaces")
+    plan = db.q("SELECT * FROM plans WHERE id=?", (int(j["plan_id"]),), one=True) if j.get("plan_id") else None
+    days, gb = (plan["days"], plan["gb"]) if plan else (int(j.get("days") or 0), float(j.get("gb") or 0))
+    charge(u, _group_cost(u, plan, days, gb), "group %s" % j.get("name", ""))
+    sid = core.create_group(u["id"], [i["id"] for i in ifs], str(j.get("name") or "user")[:60], days, gb, str(j.get("note", "")), str(j.get("type", "")))
+    return jsonify(ok=True, group=group_json(core.group_view(db.q("SELECT * FROM subs WHERE id=?", (sid,), one=True))))
+
+
+def group_json(s):
+    return dict(id=s["id"], name=s["name"], state=s["state"], expire_at=s["expire_at"], days_left=s["days_left"],
+                quota_bytes=s["quota_bytes"], used_bytes=s["used"], sub_url=public_base() + "/g/" + s["token"],
+                members=[peer_json(p, True) for p in s["members"]])
+
+
+def _find_group(ref):
+    s = db.q("SELECT * FROM subs WHERE id=? OR token=?", (int(ref) if str(ref).isdigit() else -1, str(ref)), one=True)
+    if not s or (g.api_user["role"] != "admin" and s["owner_id"] != g.api_user["id"]):
+        raise ValueError("group not found")
+    return s
+
+
+@app.route("/api/v1/groups/<ref>", methods=["GET"])
+@api_auth
+def api_group_get(ref):
+    return jsonify(ok=True, group=group_json(core.group_view(_find_group(ref))))
+
+
+@app.route("/api/v1/groups/<ref>", methods=["DELETE"])
+@api_auth
+def api_group_delete(ref):
+    if g.api_user["role"] != "admin" and not g.api_user["can_delete"]:
+        raise ValueError("not allowed")
+    core.delete_group(_find_group(ref)["id"])
+    return jsonify(ok=True)
+
+
+@app.route("/api/v1/groups/<ref>/<action>", methods=["POST"])
+@api_auth
+def api_group_action(ref, action):
+    s, j, u = _find_group(ref), request.get_json(force=True, silent=True) or {}, g.api_user
+    if action in ("enable", "disable"):
+        core.set_group_enabled(s["id"], action == "enable")
+    elif action == "renew":
+        if u["role"] != "admin" and not u["can_renew"]:
+            raise ValueError("not allowed")
+        plan = db.q("SELECT * FROM plans WHERE id=?", (int(j["plan_id"]),), one=True) if j.get("plan_id") else None
+        days = plan["days"] if plan else int(j.get("days") or 0)
+        gb = plan["gb"] if plan else (float(j["gb"]) if j.get("gb") not in (None, "") else None)
+        charge(u, _group_cost(u, plan, days, gb or 0), "renew group %s" % s["name"])
+        core.renew_group(s["id"], days, gb, True)
+    else:
+        raise ValueError("unknown action")
+    return jsonify(ok=True, group=group_json(core.group_view(db.q("SELECT * FROM subs WHERE id=?", (s["id"],), one=True))))
 
 
 @app.route("/api/v1/stats")
