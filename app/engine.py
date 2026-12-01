@@ -1,0 +1,371 @@
+"""AmneziaWG engine layer: keys, obfuscation params, config rendering, awg/systemd control.
+
+Set AWG_DRY_RUN=1 to run the panel without awg binaries (for development/tests).
+"""
+import base64
+import ipaddress
+import os
+import random
+import re
+import secrets
+import subprocess
+import threading
+
+DRY = os.environ.get("AWG_DRY_RUN") == "1"
+CONF_DIR = os.environ.get("AWG_CONF_DIR", "/etc/amnezia/amneziawg")
+_locks = {}
+_glock = threading.Lock()
+
+
+def iface_lock(name):
+    with _glock:
+        return _locks.setdefault(name, threading.RLock())
+
+
+# ---------------------------------------------------------------- keys (pure python X25519)
+_P = 2 ** 255 - 19
+
+
+def _clamp(k):
+    k = bytearray(k)
+    k[0] &= 248
+    k[31] &= 127
+    k[31] |= 64
+    return bytes(k)
+
+
+def _x25519(k, u):
+    k = int.from_bytes(_clamp(k), "little")
+    x1 = int.from_bytes(u, "little") & ((1 << 255) - 1)
+    x2, z2, x3, z3, swap = 1, 0, x1, 1, 0
+    for t in range(254, -1, -1):
+        kt = (k >> t) & 1
+        swap ^= kt
+        if swap:
+            x2, x3 = x3, x2
+            z2, z3 = z3, z2
+        swap = kt
+        A = (x2 + z2) % _P
+        AA = A * A % _P
+        B = (x2 - z2) % _P
+        BB = B * B % _P
+        E = (AA - BB) % _P
+        C = (x3 + z3) % _P
+        D = (x3 - z3) % _P
+        DA = D * A % _P
+        CB = C * B % _P
+        x3 = pow(DA + CB, 2, _P)
+        z3 = x1 * pow(DA - CB, 2, _P) % _P
+        x2 = AA * BB % _P
+        z2 = E * (AA + 121665 * E) % _P
+    if swap:
+        x2, x3 = x3, x2
+        z2, z3 = z3, z2
+    return (x2 * pow(z2, _P - 2, _P) % _P).to_bytes(32, "little")
+
+
+def gen_private():
+    return base64.b64encode(_clamp(secrets.token_bytes(32))).decode()
+
+
+def pub_from_private(priv_b64):
+    return base64.b64encode(_x25519(base64.b64decode(priv_b64), (9).to_bytes(32, "little"))).decode()
+
+
+def gen_psk():
+    return base64.b64encode(secrets.token_bytes(32)).decode()
+
+
+# ---------------------------------------------------------------- obfuscation params
+PROFILES = ("classic", "v31")
+
+
+def gen_params(profile="v31"):
+    r = random.SystemRandom()
+    p = {"Jc": r.randint(4, 8), "Jmin": r.randint(40, 80), "Jmax": r.randint(600, 1000)}
+    while True:
+        s1, s2 = r.randint(15, 120), r.randint(15, 120)
+        if s1 + 56 != s2:
+            break
+    p["S1"], p["S2"] = s1, s2
+    if profile == "v31":
+        p["S3"], p["S4"] = r.randint(8, 32), r.randint(4, 16)
+    hs = set()
+    while len(hs) < 4:
+        hs.add(r.randint(5, 2 ** 31 - 1))
+    hs = list(hs)
+    r.shuffle(hs)
+    for i, h in enumerate(hs, 1):
+        p["H%d" % i] = h
+    if profile == "v31":
+        p["HeaderProtectionKey"] = base64.b64encode(secrets.token_bytes(32)).decode()
+        p["ContentPaddingAddition"] = "10-50"
+        p["RekeyAfterTime"] = "100-150"
+        p["RekeyTimeout"] = "4-7"
+        p["RejectAfterTime"] = "180-240"
+        p["KeepaliveTimeout"] = "8-20"
+        p["MaxHandshakeAttempts"] = "12-18"
+        p["RandomTrailers"] = "on"
+        p["DisableCookies"] = "off"
+    return p
+
+
+PARAM_ORDER = ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4",
+               "HeaderProtectionKey", "ContentPaddingAddition", "RekeyAfterTime", "RekeyTimeout",
+               "RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "RandomTrailers",
+               "DisableCookies"]
+
+
+def params_lines(params):
+    return ["%s = %s" % (k, params[k]) for k in PARAM_ORDER if k in params and str(params[k]) != ""]
+
+
+def dns_signature(domain="google.com"):
+    """I1 packet that looks like a DNS A query (useful on UDP/53)."""
+    q = b"".join(bytes([len(x)]) + x.encode() for x in domain.strip(".").split(".")) + b"\x00"
+    return "<r 2><b 0x01000001000000000000><b 0x%s><b 0x00010001>" % q.hex()
+
+
+# Config types shown to users: simple names, signature is client-side only.
+CFG_TYPES = {
+    "standard": {"sig": "", "port": None},
+    "dns": {"sig": None, "port": 53},
+    "quic": {"sig": "<b 0xc00000000108><r 8><b 0x00><b 0x00><r 1170>", "port": 443},
+    "stun": {"sig": "<b 0x000100002112a442><r 12>", "port": 3478},
+}
+
+
+def cfg_type_of(iface, peer):
+    t = (peer.get("cfg_type") or iface.get("sig_preset") or "standard")
+    return t if t in CFG_TYPES else "standard"
+
+
+def signature_line(iface, cfg_type="standard"):
+    if iface["profile"] != "v31" or cfg_type not in CFG_TYPES:
+        return ""
+    sig = CFG_TYPES[cfg_type]["sig"]
+    if cfg_type == "dns":
+        sig = dns_signature(iface.get("sig_value") or "google.com")
+    return ("I1 = " + sig) if sig else ""
+
+
+def allowed_ports(iface):
+    ports = {int(iface["listen_port"])}
+    ports |= {int(x) for x in (iface.get("extra_ports") or "").split(",") if x.strip().isdigit()}
+    return ports
+
+
+# ---------------------------------------------------------------- network helpers
+def detect_network():
+    """Return (out_iface, public_ip_guess)."""
+    try:
+        out = subprocess.run(["ip", "-4", "route", "get", "1.1.1.1"], capture_output=True, text=True, timeout=5).stdout
+        dev = re.search(r"dev (\S+)", out)
+        src = re.search(r"src (\S+)", out)
+        return (dev.group(1) if dev else "eth0"), (src.group(1) if src else "")
+    except Exception:
+        return "eth0", ""
+
+
+def host_ips(cidr):
+    net = ipaddress.ip_interface(cidr).network
+    return net.hosts()
+
+
+def alloc_ip(cidr, used):
+    server = ipaddress.ip_interface(cidr).ip
+    for h in host_ips(cidr):
+        if h != server and str(h) not in used:
+            return str(h)
+    raise RuntimeError("no free IP in %s" % cidr)
+
+
+def validate_resize(old_cidr, new_cidr):
+    o, n = ipaddress.ip_interface(old_cidr), ipaddress.ip_interface(new_cidr)
+    if o.ip != n.ip:
+        raise ValueError("server address must stay the same")
+    if not o.network.subnet_of(n.network):
+        raise ValueError("new subnet must contain the old one")
+    return True
+
+
+# ---------------------------------------------------------------- config rendering
+def _rules(iface, op):
+    out = iface["out_iface"] or "eth0"
+    net = str(ipaddress.ip_interface(iface["address"]).network)
+    cmds = [
+        "iptables -%s FORWARD -i %%i -j ACCEPT" % op,
+        "iptables -%s FORWARD -o %%i -j ACCEPT" % op,
+        "iptables -t nat -%s POSTROUTING -s %s -o %s -j MASQUERADE" % (op, net, out),
+    ]
+    for pt in [x.strip() for x in (iface.get("extra_ports") or "").split(",") if x.strip().isdigit()]:
+        if iface.get("pub_ip"):
+            cmds.append("iptables -t nat -%s PREROUTING -d %s -p udp --dport %s -j DNAT --to-destination %s:%s"
+                        % (op, iface["pub_ip"], pt, iface["pub_ip"], iface["listen_port"]))
+        else:
+            cmds.append("iptables -t nat -%s PREROUTING -p udp --dport %s -j REDIRECT --to-ports %s"
+                        % (op, pt, iface["listen_port"]))
+    return cmds
+
+
+def render_server_conf(iface, peers):
+    L = ["# Managed by Amnezia Dashboard - do not edit by hand", "[Interface]",
+         "Address = %s" % iface["address"], "ListenPort = %s" % iface["listen_port"],
+         "PrivateKey = %s" % iface["private_key"]]
+    L += params_lines(iface["params"])
+    L.append("PostUp = " + "; ".join(_rules(iface, "A")))
+    L.append("PostDown = " + "; ".join(c + " || true" for c in _rules(iface, "D")))
+    for p in peers:
+        L += ["", "[Peer]", "# %s" % re.sub(r"[\r\n]", " ", p["name"]), "PublicKey = %s" % p["public_key"]]
+        if p["psk"]:
+            L.append("PresharedKey = %s" % p["psk"])
+        L.append("AllowedIPs = %s/32" % p["ip"])
+    return "\n".join(L) + "\n"
+
+
+def endpoint_for(iface, peer):
+    ov = (peer.get("endpoint_override") or "").strip()
+    host = iface["endpoint_host"] or iface["pub_ip"] or "SERVER_IP"
+    port = iface["endpoint_port"] or iface["listen_port"]
+    want = CFG_TYPES[cfg_type_of(iface, peer)]["port"]
+    if iface["profile"] == "v31" and want and want in allowed_ports(iface):
+        port = want
+    if ov:
+        if ov.startswith(":"):
+            port = ov[1:]
+        elif ":" in ov:
+            host, port = ov.rsplit(":", 1)
+        else:
+            host = ov
+    return "%s:%s" % (host, port)
+
+
+def render_client_conf(iface, peer):
+    if not peer["private_key"]:
+        return None
+    L = ["[Interface]", "PrivateKey = %s" % peer["private_key"], "Address = %s/32" % peer["ip"]]
+    if iface["dns"]:
+        L.append("DNS = %s" % iface["dns"])
+    if iface["mtu"]:
+        L.append("MTU = %s" % iface["mtu"])
+    L.append("")
+    L += params_lines(iface["params"])
+    sig = signature_line(iface, cfg_type_of(iface, peer))
+    if sig:
+        L += ["", sig]
+    L += ["", "[Peer]", "PublicKey = %s" % iface["public_key"]]
+    if peer["psk"]:
+        L.append("PresharedKey = %s" % peer["psk"])
+    L += ["Endpoint = %s" % endpoint_for(iface, peer), "AllowedIPs = 0.0.0.0/0", "PersistentKeepalive = 25"]
+    return "\n".join(L) + "\n"
+
+
+# ---------------------------------------------------------------- process control
+def _run(cmd, **kw):
+    if DRY:
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=kw.pop("timeout", 60), **kw)
+
+
+def conf_path(name):
+    return os.path.join(CONF_DIR, name + ".conf")
+
+
+def write_conf(iface, peers):
+    os.makedirs(CONF_DIR, exist_ok=True)
+    path = conf_path(iface["name"])
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(render_server_conf(iface, peers))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def is_up(name):
+    if DRY:
+        return os.path.exists(conf_path(name))
+    return _run(["awg", "show", name]).returncode == 0
+
+
+def up(name):
+    r = _run(["systemctl", "enable", "--now", "awg-quick@" + name], timeout=90)
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def down(name):
+    r = _run(["systemctl", "disable", "--now", "awg-quick@" + name], timeout=90)
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def restart(name):
+    r = _run(["systemctl", "restart", "awg-quick@" + name], timeout=90)
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def journal(name, n=25):
+    if DRY:
+        return ""
+    return _run(["journalctl", "-u", "awg-quick@" + name, "-n", str(n), "--no-pager"]).stdout
+
+
+def syncconf(name):
+    if DRY:
+        return True, ""
+    r = _run(["bash", "-c", 'awg syncconf "$0" <(awg-quick strip "$0")', name])
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def apply(iface, peers):
+    """Write config for the interface and hot-apply it if running."""
+    with iface_lock(iface["name"]):
+        write_conf(iface, peers)
+        if is_up(iface["name"]):
+            return syncconf(iface["name"])
+        return True, "not running"
+
+
+def dump(name):
+    """Return {pubkey: dict(rx, tx, handshake, endpoint)}."""
+    if DRY:
+        return {}
+    r = _run(["awg", "show", name, "dump"])
+    res = {}
+    if r.returncode != 0:
+        return res
+    for line in r.stdout.strip().splitlines()[1:]:
+        f = line.split("\t")
+        if len(f) < 8:
+            continue
+        ep = f[3] if f[3] != "(none)" else ""
+        res[f[0]] = {"endpoint": ep, "handshake": int(f[5] or 0), "rx": int(f[6] or 0), "tx": int(f[7] or 0)}
+    return res
+
+
+def parse_conf(path):
+    """Parse an existing awg conf (for import). Returns (interface dict, [peer dicts])."""
+    iface, peers, cur, comment = {}, [], None, ""
+    with open(path) as f:
+        for raw in f:
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith("#"):
+                text = line.lstrip("# ").strip()
+                if cur is not None and cur is not iface and not cur.get("name"):
+                    cur["name"] = text
+                else:
+                    comment = text
+                continue
+            if line.lower() == "[interface]":
+                cur = iface
+                comment = ""
+                continue
+            if line.lower() == "[peer]":
+                cur = {"name": comment}
+                peers.append(cur)
+                comment = ""
+                continue
+            if "=" in line and cur is not None:
+                k, v = line.split("=", 1)
+                cur[k.strip()] = v.strip()
+    return iface, peers

@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('settings') }}</h1>
+<div class="card"><h2>{{ t('change_password') }}</h2><form method="post" class="row" style="align-items:end"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="password"><div><label>{{ t('new_password') }}</label><input type="password" name="password" minlength="6" required></div><div><button class="btn">{{ t('save') }}</button></div></form></div>
+{% if user.role=='admin' %}
+<div class="card"><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="general"><div class="row">
+<div><label>{{ t('panel_title') }}</label><input name="panel_title" value="{{ title }}"></div>
+<div><label>{{ t('panel_url') }}</label><input name="public_url" value="{{ s.public_url }}" class="ltr" placeholder="https://panel.example.com"></div>
+<div><label>{{ t('language') }}</label><select name="default_lang"><option value="fa" {{ 'selected' if s.default_lang=='fa' }}>{{ t('fa') }}</option><option value="en" {{ 'selected' if s.default_lang=='en' }}>{{ t('en') }}</option></select></div>
+<div><label>{{ t('single_user') }}</label><select name="single_user">{% for k,l in [('off','off'),('flag','flag_only'),('disable','auto_disable')] %}<option value="{{ k }}" {{ 'selected' if s.single_user==k }}>{{ t(l) }}</option>{% endfor %}</select></div>
+<div><label>{{ t('ips_threshold') }}</label><input name="su_ips" type="number" value="{{ s.su_ips }}"></div>
+<div><label>{{ t('window_sec') }}</label><input name="su_window" type="number" value="{{ s.su_window }}"></div>
+<div><label>{{ t('auto_delete') }}</label><input name="auto_delete_days" type="number" value="{{ s.auto_delete_days }}"></div></div>
+<p><button class="btn">{{ t('save') }}</button> <a class="btn g" href="{{ url_for('backup') }}">{{ t('backup') }}</a></p></form></div>{% endif %}
+{% endblock %}

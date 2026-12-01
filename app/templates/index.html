@@ -1,0 +1,21 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('dashboard') }}</h1>
+<div class="grid">
+<div class="stat"><span>{{ t('total') }}</span><b>{{ st.get('total',0) }}</b></div>
+<div class="stat"><span>{{ t('online') }}</span><b>{{ st.get('online',0) }}</b></div>
+<div class="stat"><span>{{ t('active') }}</span><b>{{ st.get('active',0) }}</b></div>
+<div class="stat"><span>{{ t('expired') }}</span><b>{{ st.get('expired',0) }}</b></div>
+<div class="stat"><span>{{ t('quota') }}</span><b>{{ st.get('quota',0) }}</b></div>
+<div class="stat"><span>{{ t('traffic') }}</span><b style="font-size:20px" class="ltr">{{ fmt_bytes(st.get('traffic',0)) }}</b></div>
+</div>
+{% if user.role=='admin' %}
+<div class="card" style="margin-top:16px"><h2>{{ t('interfaces') }}</h2><div class="tw"><table>
+{% for i in ifaces %}<tr><td><span class="dot {{ 'on' if i.up }}"></span><a href="{{ url_for('interface_page', iid=i.id) }}">{{ i.name }}</a></td><td class="ltr">{{ i.address }}</td><td>UDP {{ i.listen_port }}</td><td>{{ t('v_v31') if i.profile=='v31' else t('v_classic') }}</td><td>{{ t('running') if i.up else t('stopped') }}</td></tr>{% endfor %}
+</table></div></div>
+<div class="card"><h2>{{ t('server') }}</h2><div class="grid">
+<div class="stat"><span>{{ t('load') }}</span><b>{{ srv.get('load','-') }}</b></div>
+<div class="stat"><span>{{ t('memory') }}</span><b>{{ srv.get('mem_pct','-') }}%</b></div>
+<div class="stat"><span>{{ t('disk') }}</span><b>{{ srv.get('disk_pct','-') }}%</b></div>
+<div class="stat"><span>{{ t('uptime_h') }}</span><b>{{ srv.get('uptime_h','-') }}</b></div></div></div>
+{% else %}<div class="card"><h2>{{ t('balance') }}</h2><b style="font-size:24px">{{ '{:,}'.format(user.balance) }}</b></div>{% endif %}
+{% endblock %}

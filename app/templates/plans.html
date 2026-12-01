@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('plans') }}</h1>
+<div class="card tw"><table><tr><th>{{ t('name') }}</th><th>{{ t('days') }}</th><th>{{ t('volume_gb') }}</th><th>{{ t('price') }}</th><th>{{ t('reseller_price') }}</th><th></th></tr>
+{% for r in rows %}<tr><td>{{ r.name }}</td><td>{{ r.days }}</td><td>{{ r.gb if r.gb else t('unlimited') }}</td><td>{{ '{:,}'.format(r.price) }}</td><td>{{ '{:,}'.format(r.reseller_price) }}</td>
+<td><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="delete"><input type="hidden" name="id" value="{{ r.id }}"><button class="btn s d" data-confirm="{{ t('confirm') }}">{{ t('delete') }}</button></form></td></tr>{% endfor %}</table></div>
+<div class="card"><h2>＋ {{ t('plan') }}</h2><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="add"><div class="row">
+<div><label>{{ t('name') }}</label><input name="name" required></div><div><label>{{ t('days') }}</label><input name="days" type="number" value="30"></div>
+<div><label>{{ t('volume_gb') }} (0 = {{ t('unlimited') }})</label><input name="gb" type="number" step="any" value="0"></div>
+<div><label>{{ t('price') }}</label><input name="price" type="number" value="0"></div><div><label>{{ t('reseller_price') }}</label><input name="reseller_price" type="number" value="0"></div></div>
+<p><button class="btn">{{ t('add') }}</button></p></form></div>
+{% endblock %}

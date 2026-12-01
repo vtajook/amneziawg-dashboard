@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('ledger') if mine else t('resellers') }}</h1>
+{% for r in rows %}<div class="card"><div class="top"><div><b>{{ r.username }}</b> <span class="mut">· {{ r.peers }} {{ t('peers') }}</span> {% if not r.active %}<span class="bd disabled">{{ t('disabled') }}</span>{% endif %}</div><b class="ltr">{{ '{:,}'.format(r.balance) }}</b></div>
+<form method="post" class="row" style="align-items:end"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="a" value="topup">
+<div><label>{{ t('topup') }}</label><input name="amount" type="number" required></div><div><label>{{ t('note') }}</label><input name="note"></div><div><button class="btn s">{{ t('topup') }}</button></div></form>
+<details style="margin-top:10px"><summary class="mut">{{ t('edit') }}</summary>
+<form method="post" class="row" style="align-items:end"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="a" value="perms">
+<div><label>{{ t('max_peers') }}</label><input name="max_peers" type="number" value="{{ r.max_peers }}"></div>
+<div><label><input type="checkbox" name="can_delete" {{ 'checked' if r.can_delete }}> {{ t('can_delete') }}</label><label><input type="checkbox" name="can_renew" {{ 'checked' if r.can_renew }}> {{ t('can_renew') }}</label></div><div><button class="btn s">{{ t('save') }}</button></div></form>
+<form method="post" class="row" style="align-items:end"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="a" value="passwd"><div><label>{{ t('new_password') }}</label><input name="password" required></div><div><button class="btn s g">{{ t('change_password') }}</button></div></form>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="a" value="toggle"><button class="btn s g">{{ t('disable') if r.active else t('enable') }}</button></form></details></div>{% endfor %}
+{% if not mine %}<div class="card"><h2>＋ {{ t('resellers') }}</h2><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="add"><div class="row">
+<div><label>{{ t('username') }}</label><input name="username" required></div><div><label>{{ t('password') }}</label><input name="password" required></div><div><label>{{ t('max_peers') }}</label><input name="max_peers" type="number" value="0"></div></div>
+<label><input type="checkbox" name="can_renew" checked> {{ t('can_renew') }}</label><label><input type="checkbox" name="can_delete"> {{ t('can_delete') }}</label><p><button class="btn">{{ t('add') }}</button></p></form></div>{% endif %}
+<div class="card tw"><h2>{{ t('ledger') }}</h2><table><tr><th>{{ t('time') }}</th><th>{{ t('username') }}</th><th>{{ t('price') }}</th><th>{{ t('balance') }}</th><th>{{ t('note') }}</th></tr>
+{% for l in ledger %}<tr><td>{{ fmt_date(l.ts, True) }}</td><td>{{ l.username }}</td><td class="ltr">{{ '{:+,}'.format(l.amount) }}</td><td class="ltr">{{ '{:,}'.format(l.balance_after) }}</td><td>{{ l.note }}</td></tr>{% endfor %}</table></div>
+{% endblock %}

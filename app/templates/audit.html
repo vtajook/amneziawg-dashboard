@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('audit') }}</h1><div class="card tw"><table><tr><th>{{ t('time') }}</th><th>{{ t('username') }}</th><th>{{ t('action') }}</th><th>{{ t('detail') }}</th></tr>
+{% for r in rows %}<tr><td>{{ fmt_date(r.ts, True) }}</td><td>{{ r.user }}</td><td>{{ r.action }}</td><td>{{ r.detail }}</td></tr>{% endfor %}</table></div>
+{% endblock %}

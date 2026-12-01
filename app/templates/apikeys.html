@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('apikeys') }}</h1>
+{% if newkey %}<div class="card"><b>{{ t('key_shown_once') }}</b><div style="display:flex;gap:6px;margin-top:8px"><input id="nk" readonly class="ltr" value="{{ newkey }}"><button class="btn s" type="button" data-copy="#nk">{{ t('copy') }}</button></div></div>{% endif %}
+<div class="card tw"><table><tr><th>{{ t('name') }}</th><th>{{ t('created') }}</th><th>{{ t('last_seen') }}</th><th></th></tr>
+{% for r in rows %}<tr><td>{{ r.name }}</td><td>{{ fmt_date(r.created) }}</td><td>{{ fmt_date(r.last_used, True) if r.last_used else t('never') }}</td><td><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="delete"><input type="hidden" name="id" value="{{ r.id }}"><button class="btn s d" data-confirm="{{ t('confirm') }}">{{ t('delete') }}</button></form></td></tr>{% endfor %}</table></div>
+<div class="card"><form method="post" class="row" style="align-items:end"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="add"><div><label>{{ t('name') }}</label><input name="name" value="bot"></div><div><button class="btn">{{ t('create') }}</button></div></form></div>
+<div class="card"><h2>API</h2><pre class="conf">curl -H "Authorization: Bearer KEY" {{ base }}/api/v1/stats
+curl -X POST -H "Authorization: Bearer KEY" -H "Content-Type: application/json" -d '{"name":"ali","days":30,"gb":0,"type":"dns"}' {{ base }}/api/v1/peers
+GET    /api/v1/peers?state=expiring&amp;days=3
+GET    /api/v1/peers/ID        DELETE /api/v1/peers/ID
+POST   /api/v1/peers/ID/renew | enable | disable | reset | add_volume | endpoint | type | regen</pre></div>
+{% endblock %}

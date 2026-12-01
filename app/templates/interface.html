@@ -1,0 +1,23 @@
+{% extends "base.html" %}{% block body %}
+<div class="top"><h1 style="margin:0"><span class="dot {{ 'on' if i.up }}"></span>{{ i.name }}</h1><a class="btn g s" href="{{ url_for('interfaces') }}">← {{ t('back') }}</a></div>
+<div class="card">
+<form method="post" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="{{ 'stop' if i.up else 'start' }}"><button class="btn s {{ 'g' if i.up else 'o' }}">{{ t('stop') if i.up else t('start') }}</button></form>
+<form method="post" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="delete"><button class="btn s d" data-confirm="{{ t('confirm') }}">{{ t('delete') }}</button></form></div>
+<div class="card"><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="save"><div class="row">
+<div><label>{{ t('subnet') }}</label><input name="address" value="{{ i.address }}" class="ltr"><div class="mut" style="font-size:12px">{{ t('resize_hint') }}</div></div>
+<div><label>{{ t('port') }}</label><input name="listen_port" type="number" value="{{ i.listen_port }}"></div>
+<div><label>{{ t('endpoint') }} (host)</label><input name="endpoint_host" value="{{ i.endpoint_host }}" class="ltr"></div>
+<div><label>{{ t('endpoint') }} ({{ t('port') }})</label><input name="endpoint_port" type="number" value="{{ i.endpoint_port }}"></div>
+<div><label>{{ t('dns') }}</label><input name="dns" value="{{ i.dns }}" class="ltr"></div>
+<div><label>{{ t('mtu') }}</label><input name="mtu" type="number" value="{{ i.mtu }}"></div>
+<div><label>{{ t('out_iface') }}</label><input name="out_iface" value="{{ i.out_iface }}" class="ltr"></div>
+<div><label>{{ t('pub_ip') }}</label><input name="pub_ip" value="{{ i.pub_ip }}" class="ltr"></div>
+<div><label>{{ t('extra_ports') }}</label><input name="extra_ports" value="{{ i.extra_ports }}" class="ltr"></div>
+<div><label>{{ t('default_type') }}</label><select name="sig_preset">{% for c in cfg_types %}<option value="{{ c }}" {{ 'selected' if c==i.sig_preset }}>{{ t('t_'+c) }}</option>{% endfor %}</select></div>
+<div><label>{{ t('sig_dns_domain') }}</label><input name="sig_value" value="{{ i.sig_value or 'google.com' }}" class="ltr"></div></div>
+<p><button class="btn">{{ t('save') }}</button></p></form></div>
+<div class="card"><h2>{{ t('regen_params') }}</h2><div class="mut" style="margin-bottom:8px">{{ t('params_warn') }}</div>
+<pre class="conf">{{ params|join('\n') }}</pre>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="regen"><div class="row" style="align-items:end"><div><label>{{ t('profile') }}</label><select name="profile"><option value="v31" {{ 'selected' if i.profile=='v31' }}>{{ t('v_v31') }}</option><option value="classic" {{ 'selected' if i.profile=='classic' }}>{{ t('v_classic') }}</option></select></div><div><button class="btn d" data-confirm="{{ t('params_warn') }}">{{ t('new_params') }}</button></div></div></form></div>
+{% if log %}<div class="card"><h2>{{ t('log') }}</h2><pre class="conf">{{ log }}</pre></div>{% endif %}
+{% endblock %}

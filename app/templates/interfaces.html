@@ -1,0 +1,21 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('interfaces') }}</h1>
+{% for i in ifaces %}<div class="card"><div class="top"><div><span class="dot {{ 'on' if i.up }}"></span><a href="{{ url_for('interface_page', iid=i.id) }}"><b>{{ i.name }}</b></a> <span class="mut ltr">{{ i.address }} · UDP {{ i.listen_port }} · {{ i.peers }} {{ t('peers') }}</span></div><span class="bd {{ 'active' if i.up else 'disabled' }}">{{ t('running') if i.up else t('stopped') }}</span></div></div>{% endfor %}
+<details class="card" {{ 'open' if not ifaces }}><summary>＋ {{ t('new_interface') }}</summary>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="create"><div class="row">
+<div><label>{{ t('name') }}</label><input name="name" value="{{ defaults.name }}" class="ltr"></div>
+<div><label>{{ t('port') }} (UDP)</label><input name="listen_port" type="number" value="443"></div>
+<div><label>{{ t('endpoint') }} (IP / domain)</label><input name="endpoint_host" value="{{ defaults.pub_ip }}" class="ltr"></div>
+<div><label>{{ t('profile') }}</label><select name="profile"><option value="v31">{{ t('v_v31') }}</option><option value="classic">{{ t('v_classic') }}</option></select></div>
+<div><label>{{ t('default_type') }}</label><select name="sig_preset">{% for c in cfg_types %}<option value="{{ c }}">{{ t('t_'+c) }}</option>{% endfor %}</select></div></div>
+<details style="margin-top:10px"><summary class="mut">{{ t('advanced') }}</summary><div class="row">
+<div><label>{{ t('subnet') }}</label><input name="address" value="{{ defaults.address }}" class="ltr"></div>
+<div><label>{{ t('dns') }}</label><input name="dns" value="1.1.1.1" class="ltr"></div>
+<div><label>{{ t('mtu') }}</label><input name="mtu" type="number" value="1380"></div>
+<div><label>{{ t('out_iface') }}</label><input name="out_iface" value="{{ defaults.out_iface }}" class="ltr"></div>
+<div><label>{{ t('pub_ip') }}</label><input name="pub_ip" value="{{ defaults.pub_ip }}" class="ltr"></div>
+<div><label>{{ t('extra_ports') }}</label><input name="extra_ports" value="53,3478" class="ltr"></div></div>
+<div class="mut" style="font-size:12px">{{ t('extra_ports_hint') }}</div></details>
+<p><button class="btn">{{ t('create') }}</button></p></form></details>
+{% if importable %}<div class="card"><h2>{{ t('import_existing') }}</h2>{% for n in importable %}<form method="post" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="import"><input type="hidden" name="name" value="{{ n }}"><button class="btn g s" data-confirm="{{ t('confirm') }}">{{ n }}</button></form> {% endfor %}</div>{% endif %}
+{% endblock %}

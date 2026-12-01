@@ -1,0 +1,294 @@
+import ipaddress
+import os
+import re
+import secrets
+import shutil
+import threading
+import time
+from collections import defaultdict, deque
+
+import db
+import engine
+
+GB = 1024 ** 3
+_recent = defaultdict(lambda: deque(maxlen=64))  # peer_id -> (ts, ip)
+_monitor_started = False
+
+
+def now():
+    return int(time.time())
+
+
+# ---------------------------------------------------------------- peer state
+def peer_state(p, t=None):
+    t = t or now()
+    if not p["enabled"]:
+        return "disabled"
+    if p["flagged"] == 1:
+        return "flagged"
+    if p["expire_at"] and t > p["expire_at"]:
+        return "expired"
+    if p["quota_bytes"] and (p["used_rx"] + p["used_tx"]) >= p["quota_bytes"]:
+        return "quota"
+    return "active"
+
+
+def sync_iface(iface_id):
+    iface = db.get_iface(iface_id)
+    if not iface:
+        return False, "no such interface"
+    t = now()
+    peers = [p for p in db.q("SELECT * FROM peers WHERE interface_id=? ORDER BY id", (iface_id,)) if peer_state(p, t) == "active"]
+    return engine.apply(iface, peers)
+
+
+# ---------------------------------------------------------------- peers
+def _quota(gb):
+    try:
+        return int(float(gb) * GB) if gb else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def create_peers(iface_id, names, owner_id, days=0, gb=0, start_on_connect=False, note="",
+                 endpoint_override="", plan_id=0, sync=True, cfg_type=""):
+    iface = db.get_iface(iface_id)
+    if not iface:
+        raise ValueError("interface not found")
+    used = {r["ip"] for r in db.q("SELECT ip FROM peers WHERE interface_id=?", (iface_id,))}
+    out, t = [], now()
+    days = int(days or 0)
+    for name in names:
+        ip = engine.alloc_ip(iface["address"], used)
+        used.add(ip)
+        priv = engine.gen_private()
+        row = dict(interface_id=iface_id, name=name, note=note, owner_id=owner_id, ip=ip, private_key=priv,
+                   public_key=engine.pub_from_private(priv), psk=engine.gen_psk(), token=secrets.token_urlsafe(18),
+                   created=t, expire_at=0 if (start_on_connect or not days) else t + days * 86400,
+                   duration_days=days if start_on_connect else 0, start_on_connect=1 if (start_on_connect and days) else 0,
+                   quota_bytes=_quota(gb), endpoint_override=endpoint_override, plan_id=plan_id, cfg_type=cfg_type)
+        cols = ",".join(row)
+        row["id"] = db.x("INSERT INTO peers(%s) VALUES(%s)" % (cols, ",".join("?" * len(row))), tuple(row.values()))
+        out.append(row)
+    if sync:
+        sync_iface(iface_id)
+    return out
+
+
+def renew_peer(pid, days=0, gb=0, reset_usage=True):
+    p = db.q("SELECT * FROM peers WHERE id=?", (pid,), one=True)
+    if not p:
+        raise ValueError("peer not found")
+    t, days = now(), int(days or 0)
+    if days:
+        if p["start_on_connect"] and not p["expire_at"]:
+            db.x("UPDATE peers SET duration_days=? WHERE id=?", (days, pid))
+        else:
+            base = max(t, p["expire_at"] or 0)
+            db.x("UPDATE peers SET expire_at=? WHERE id=?", (base + days * 86400, pid))
+    if gb:
+        db.x("UPDATE peers SET quota_bytes=? WHERE id=?", (_quota(gb), pid))
+    if reset_usage:
+        db.x("UPDATE peers SET used_rx=0, used_tx=0, flagged=0 WHERE id=?", (pid,))
+    sync_iface(p["interface_id"])
+
+
+def delete_peer(pid):
+    p = db.q("SELECT * FROM peers WHERE id=?", (pid,), one=True)
+    if p:
+        db.x("DELETE FROM peers WHERE id=?", (pid,))
+        sync_iface(p["interface_id"])
+
+
+def regen_peer_keys(pid):
+    p = db.q("SELECT * FROM peers WHERE id=?", (pid,), one=True)
+    priv = engine.gen_private()
+    db.x("UPDATE peers SET private_key=?, public_key=?, psk=?, token=?, flagged=0 WHERE id=?",
+         (priv, engine.pub_from_private(priv), engine.gen_psk(), secrets.token_urlsafe(18), pid))
+    sync_iface(p["interface_id"])
+
+
+# ---------------------------------------------------------------- interfaces
+def next_iface_name():
+    taken = {i["name"] for i in db.all_ifaces()}
+    n = 0
+    while "awg%d" % n in taken or os.path.exists(engine.conf_path("awg%d" % n)):
+        n += 1
+    return "awg%d" % n
+
+
+def next_free_subnet():
+    used = [ipaddress.ip_interface(i["address"]).network for i in db.all_ifaces()]
+    for second in range(9, 250):
+        cand = ipaddress.ip_network("10.%d.0.0/20" % second)
+        if not any(cand.overlaps(u) for u in used):
+            return "%s/20" % (cand.network_address + 1)
+    return "10.200.0.1/20"
+
+
+def create_interface(f):
+    profile = f.get("profile", "v31")
+    out_if, ip = engine.detect_network()
+    priv = engine.gen_private()
+    port = int(f.get("listen_port") or 443)
+    row = dict(name=f.get("name") or next_iface_name(), listen_port=port,
+               address=f.get("address") or next_free_subnet(),
+               endpoint_host=f.get("endpoint_host") or ip, endpoint_port=int(f.get("endpoint_port") or port),
+               dns=f.get("dns") or "1.1.1.1", mtu=int(f.get("mtu") or 1380),
+               out_iface=f.get("out_iface") or out_if, pub_ip=f.get("pub_ip", ip), extra_ports=f.get("extra_ports", "53,3478"),
+               private_key=priv, public_key=engine.pub_from_private(priv), profile=profile,
+               params=__import__("json").dumps(engine.gen_params(profile)),
+               sig_preset=f.get("sig_preset", "standard"), sig_value=f.get("sig_value", ""), enabled=1)
+    ipaddress.ip_interface(row["address"])
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,15}", row["name"]):
+        raise ValueError("bad interface name")
+    iid = db.x("INSERT INTO interfaces(%s) VALUES(%s)" % (",".join(row), ",".join("?" * len(row))), tuple(row.values()))
+    iface = db.get_iface(iid)
+    engine.write_conf(iface, [])
+    ok, msg = engine.up(iface["name"])
+    return iid, ok, msg
+
+
+def import_interface(name):
+    path = engine.conf_path(name)
+    iface, peers = engine.parse_conf(path)
+    shutil.copy(path, path + ".bak-" + str(now()))
+    params = {k: iface[k] for k in engine.PARAM_ORDER if k in iface}
+    profile = "v31" if any(k in params for k in ("S3", "S4", "HeaderProtectionKey")) else "classic"
+    postup = iface.get("PostUp", "")
+    m = re.search(r"-o (\S+)", postup)
+    out_if, ip = engine.detect_network()
+    priv = iface["PrivateKey"]
+    port = int(iface.get("ListenPort", 443))
+    row = dict(name=name, listen_port=port, address=iface["Address"].split(",")[0].strip(), endpoint_host=ip,
+               endpoint_port=port, dns="1.1.1.1", mtu=1380, out_iface=m.group(1) if m else out_if, pub_ip=ip,
+               extra_ports="", private_key=priv, public_key=engine.pub_from_private(priv), profile=profile,
+               params=__import__("json").dumps(params), sig_preset="standard", sig_value="", enabled=1)
+    iid = db.x("INSERT INTO interfaces(%s) VALUES(%s)" % (",".join(row), ",".join("?" * len(row))), tuple(row.values()))
+    t = now()
+    for p in peers:
+        ipv = p.get("AllowedIPs", "").split(",")[0].split("/")[0].strip()
+        if not ipv or not p.get("PublicKey"):
+            continue
+        if db.q("SELECT id FROM peers WHERE public_key=?", (p["PublicKey"],), one=True):
+            continue
+        db.x("INSERT INTO peers(interface_id,name,owner_id,ip,private_key,public_key,psk,token,created) VALUES(?,?,?,?,?,?,?,?,?)",
+             (iid, p.get("name") or "peer-" + ipv, 1, ipv, "", p["PublicKey"], p.get("PresharedKey", ""), secrets.token_urlsafe(18), t))
+    sync_iface(iid)
+    return iid, len(peers)
+
+
+def delete_interface(iid):
+    iface = db.get_iface(iid)
+    engine.down(iface["name"])
+    db.x("DELETE FROM peers WHERE interface_id=?", (iid,))
+    db.x("DELETE FROM interfaces WHERE id=?", (iid,))
+    try:
+        os.remove(engine.conf_path(iface["name"]))
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------- monitor
+def monitor_tick():
+    t = now()
+    mode = db.get_setting("single_user", "off")
+    su_ips = int(db.get_setting("su_ips", "3"))
+    su_window = int(db.get_setting("su_window", "600"))
+    for iface in db.all_ifaces():
+        if not iface["enabled"]:
+            continue
+        if not engine.is_up(iface["name"]):
+            if not engine.DRY:
+                engine.write_conf(iface, [p for p in db.q("SELECT * FROM peers WHERE interface_id=?", (iface["id"],)) if peer_state(p, t) == "active"])
+                engine.up(iface["name"])
+            continue
+        d = engine.dump(iface["name"])
+        peers = db.q("SELECT * FROM peers WHERE interface_id=?", (iface["id"],))
+        upd = []
+        for p in peers:
+            s = d.get(p["public_key"])
+            if s:
+                drx = s["rx"] - p["last_rx"] if s["rx"] >= p["last_rx"] else s["rx"]
+                dtx = s["tx"] - p["last_tx"] if s["tx"] >= p["last_tx"] else s["tx"]
+                p["used_rx"] += drx
+                p["used_tx"] += dtx
+                p["last_rx"], p["last_tx"] = s["rx"], s["tx"]
+                if s["handshake"]:
+                    p["last_handshake"] = s["handshake"]
+                if s["endpoint"]:
+                    p["last_endpoint"] = s["endpoint"]
+                    ipx = s["endpoint"].rsplit(":", 1)[0]
+                    rec = _recent[p["id"]]
+                    if not rec or rec[-1][1] != ipx:
+                        rec.append((t, ipx))
+                if p["start_on_connect"] and not p["expire_at"] and s["handshake"] and p["duration_days"]:
+                    p["expire_at"] = t + p["duration_days"] * 86400
+                    p["start_on_connect"] = 0
+                if mode != "off" and not p["flagged"]:
+                    ips = {ip for ts, ip in _recent[p["id"]] if ts >= t - su_window}
+                    if len(ips) >= su_ips:
+                        p["flagged"] = 1 if mode == "disable" else 2
+            upd.append((p["used_rx"], p["used_tx"], p["last_rx"], p["last_tx"], p["last_handshake"],
+                        p["last_endpoint"], p["expire_at"], p["start_on_connect"], p["flagged"], p["id"]))
+        db.xmany("UPDATE peers SET used_rx=?,used_tx=?,last_rx=?,last_tx=?,last_handshake=?,last_endpoint=?,expire_at=?,start_on_connect=?,flagged=? WHERE id=?", upd)
+        want = {p["public_key"] for p in peers if peer_state(p, t) == "active"}
+        if not engine.DRY and want != set(d):
+            sync_iface(iface["id"])
+
+
+def cleanup_expired():
+    days = int(db.get_setting("auto_delete_days", "0") or 0)
+    if not days:
+        return
+    t = now()
+    for p in db.q("SELECT id, name, interface_id FROM peers WHERE expire_at>0 AND expire_at<?", (t - days * 86400,)):
+        db.x("DELETE FROM peers WHERE id=?", (p["id"],))
+        db.audit("system", "auto-delete", p["name"])
+
+
+def server_info():
+    info = {}
+    try:
+        info["load"] = os.getloadavg()[0]
+        mem = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")}
+        info["mem_pct"] = round(100 - mem["MemAvailable"] * 100 / mem["MemTotal"])
+        du = shutil.disk_usage("/")
+        info["disk_pct"] = round(du.used * 100 / du.total)
+        info["uptime_h"] = round(float(open("/proc/uptime").read().split()[0]) / 3600)
+    except Exception:
+        pass
+    return info
+
+
+def _loop():
+    last_clean = 0
+    while True:
+        try:
+            monitor_tick()
+            if time.time() - last_clean > 3600:
+                last_clean = time.time()
+                cleanup_expired()
+        except Exception as e:  # keep the loop alive
+            print("monitor error:", e, flush=True)
+        time.sleep(int(os.environ.get("AD_INTERVAL", "15")))
+
+
+def start_monitor():
+    global _monitor_started
+    if not _monitor_started:
+        _monitor_started = True
+        threading.Thread(target=_loop, daemon=True).start()
+
+
+def stats(owner_id=None):
+    t = now()
+    peers = db.q("SELECT * FROM peers" + (" WHERE owner_id=%d" % owner_id if owner_id else ""))
+    st = defaultdict(int)
+    for p in peers:
+        st[peer_state(p, t)] += 1
+        st["traffic"] += p["used_rx"] + p["used_tx"]
+        if p["last_handshake"] and t - p["last_handshake"] < 180:
+            st["online"] += 1
+    st["total"] = len(peers)
+    return dict(st)

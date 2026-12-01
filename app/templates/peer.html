@@ -1,0 +1,39 @@
+{% extends "base.html" %}{% block body %}
+{% macro act(a, label, cls='g', conf=False) %}<form method="post" action="{{ url_for('peer_do', pid=p.id) }}" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="{{ a }}"><button class="btn s {{ cls }}" {% if conf %}data-confirm="{{ t('confirm') }}"{% endif %}>{{ label }}</button></form>{% endmacro %}
+<div class="top"><h1 style="margin:0"><span class="dot {{ 'on' if p.online }}"></span>{{ p.name }}</h1><a class="btn g s" href="{{ url_for('peers') }}">← {{ t('back') }}</a></div>
+{% if p.flagged %}<div class="flash err">{{ t('flagged_warning') }} {{ act('clearflag', t('clear_flag')) }}</div>{% endif %}
+<div class="card"><div class="grid">
+<div class="stat"><span>{{ t('status') }}</span><b style="font-size:18px">{{ t(p.state) }}</b></div>
+<div class="stat"><span>{{ t('used') }}</span><b style="font-size:18px" class="ltr">{{ fmt_bytes(p.used) }}</b></div>
+<div class="stat"><span>{{ t('expires') }}</span><b style="font-size:18px">{% if p.expire_at %}{{ fmt_date(p.expire_at) }}{% elif p.start_on_connect %}⏳ {{ p.duration_days }}d{% else %}∞{% endif %}</b></div>
+<div class="stat"><span>{{ t('ip') }}</span><b style="font-size:18px" class="ltr">{{ p.ip }}</b></div></div>
+{% if p.quota_bytes %}<div class="bar" style="margin-top:12px"><i style="width:{{ [100, (p.used*100/p.quota_bytes)|int]|min }}%"></i></div><div class="mut ltr" style="font-size:12px;margin-top:4px">{{ fmt_bytes(p.used) }} / {{ fmt_bytes(p.quota_bytes) }}</div>{% endif %}
+<p class="mut">{{ t('last_seen') }}: {{ fmt_date(p.last_handshake, True) if p.last_handshake else t('never') }} <span class="ltr">{{ p.last_endpoint }}</span><br>{{ t('endpoint') }}: <span class="ltr">{{ ep }}</span> · {{ t('interface') }}: {{ iface.name }}</p>
+<div>{{ act('disable' if p.enabled else 'enable', t('disable') if p.enabled else t('enable'), 'g') }} {{ act('reset', t('reset_usage')) }} {{ act('regen', t('regen_keys'), 'g', True) }}
+{% if user.role=='admin' or user.can_delete %}{{ act('delete', t('delete'), 'd', True) }}{% endif %}</div></div>
+
+<div class="card"><h2>{{ t('config') }}</h2>
+{% if conf %}
+<form method="post" action="{{ url_for('peer_do', pid=p.id) }}" class="row" style="align-items:end"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="cfgtype">
+<div><label>{{ t('cfg_type') }}</label><select name="cfg_type">{% for c in cfg_types %}<option value="{{ c }}" {{ 'selected' if c==cur_type }}>{{ t('t_'+c) }}</option>{% endfor %}</select></div><div><button class="btn">{{ t('change_type') }}</button></div></form>
+<div class="mut" style="font-size:12px;margin-top:6px">{{ t('type_hint') }}</div>
+<div class="row" style="margin-top:14px"><div>{% if qr %}<div class="qr">{{ qr|safe }}</div>{% endif %}</div>
+<div><pre class="conf" id="cfg">{{ conf }}</pre>
+<p><button class="btn s" data-copy="#cfg">{{ t('copy') }}</button> <a class="btn s g" href="/c/{{ p.token }}">{{ t('download') }}</a></p>
+<label>{{ t('open_link') }}</label><div style="display:flex;gap:6px"><input id="lnk" readonly class="ltr" value="{{ link }}"><button class="btn s" type="button" data-copy="#lnk">{{ t('copy') }}</button></div></div></div>
+{% else %}<p class="mut">{{ t('no_config') }}</p>{% endif %}</div>
+
+<div class="card"><details><summary>{{ t('edit') }} / {{ t('renew') }}</summary>
+<form method="post" action="{{ url_for('peer_do', pid=p.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="edit">
+{% if user.role=='admin' %}<div class="row"><div><label>{{ t('name') }}</label><input name="name" value="{{ p.name }}"></div><div><label>{{ t('note') }}</label><input name="note" value="{{ p.note }}"></div>
+<div><label>{{ t('volume_gb') }} (0 = {{ t('unlimited') }})</label><input name="gb" type="number" step="any" value="{{ (p.quota_bytes/1073741824)|round(2) }}"></div>
+<div><label>{{ t('days') }} ({{ t('expires') }} = {{ t('days') }} from now)</label><input name="expire_days" type="number" placeholder="{{ p.days_left if p.days_left is not none }}"></div>
+<div><label>{{ t('endpoint_override') }}</label><input name="endpoint_override" class="ltr" value="{{ p.endpoint_override }}"></div></div>
+<label><input type="checkbox" name="no_expire"> {{ t('unlimited') }} ({{ t('expires') }})</label><p><button class="btn">{{ t('save') }}</button></p>{% endif %}</form>
+{% if user.role=='admin' or user.can_renew %}
+<form method="post" action="{{ url_for('peer_do', pid=p.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="renew"><div class="row">
+<div><label>{{ t('plan') }}</label><select name="plan_id">{% if user.role=='admin' %}<option value="">{{ t('none') }}</option>{% endif %}{% for pl in plans %}<option value="{{ pl.id }}">{{ pl.name }}</option>{% endfor %}</select></div>
+{% if user.role=='admin' %}<div><label>{{ t('days') }}</label><input name="days" type="number" value="30"></div><div><label>{{ t('volume_gb') }}</label><input name="gb" type="number" step="any" value="0"></div>{% endif %}</div>
+{% if user.role=='admin' %}<label><input type="checkbox" name="reset" checked> {{ t('reset_usage') }}</label>{% endif %}
+<p><button class="btn o">{{ t('renew') }}</button></p></form>{% endif %}</details></div>
+{% endblock %}
