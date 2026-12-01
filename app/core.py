@@ -75,7 +75,7 @@ def create_peers(iface_id, names, owner_id, days=0, gb=0, start_on_connect=False
     return out
 
 
-def renew_peer(pid, days=0, gb=0, reset_usage=True):
+def renew_peer(pid, days=0, gb=None, reset_usage=True):
     p = db.q("SELECT * FROM peers WHERE id=?", (pid,), one=True)
     if not p:
         raise ValueError("peer not found")
@@ -86,7 +86,7 @@ def renew_peer(pid, days=0, gb=0, reset_usage=True):
         else:
             base = max(t, p["expire_at"] or 0)
             db.x("UPDATE peers SET expire_at=? WHERE id=?", (base + days * 86400, pid))
-    if gb:
+    if gb is not None:  # None = keep current volume, 0 = unlimited
         db.x("UPDATE peers SET quota_bytes=? WHERE id=?", (_quota(gb), pid))
     if reset_usage:
         db.x("UPDATE peers SET used_rx=0, used_tx=0, flagged=0 WHERE id=?", (pid,))

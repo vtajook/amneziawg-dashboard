@@ -274,7 +274,7 @@ def peer_do(pid):
                 charge(g.user, plan, "renew %s" % p["name"])
                 core.renew_peer(pid, plan["days"], plan["gb"], True)
             elif adm:
-                core.renew_peer(pid, int(f.get("days") or 0), float(f.get("gb") or 0), bool(f.get("reset")))
+                core.renew_peer(pid, int(f.get("days") or 0), float(f["gb"]) if f.get("gb", "") != "" else None, bool(f.get("reset")))
             else:
                 abort(403)
         elif a == "reset":
@@ -321,7 +321,7 @@ def peers_bulk():
         elif a == "delete" and (adm or g.user["can_delete"]):
             db.x("DELETE FROM peers WHERE id=?", (pid,))
         elif a == "renew" and adm:
-            core.renew_peer(pid, int(request.form.get("days") or 0), float(request.form.get("gb") or 0), True)
+            core.renew_peer(pid, int(request.form.get("days") or 0), float(request.form["gb"]) if request.form.get("gb", "") != "" else None, True)
         elif a == "type" and request.form.get("cfg_type") in engine.CFG_TYPES:
             db.x("UPDATE peers SET cfg_type=? WHERE id=?", (request.form["cfg_type"], pid))
         else:
@@ -661,7 +661,8 @@ def api_action(ref, action):
         db.x("UPDATE peers SET enabled=? WHERE id=?", (1 if action == "enable" else 0, p["id"]))
         core.sync_iface(p["interface_id"])
     elif action == "renew":
-        days, gb = int(j.get("days") or 0), float(j.get("gb") or 0)
+        days = int(j.get("days") or 0)
+        gb = float(j["gb"]) if j.get("gb") not in (None, "") else None
         if j.get("plan_id"):
             plan = db.q("SELECT * FROM plans WHERE id=?", (int(j["plan_id"]),), one=True) or (_ for _ in ()).throw(ValueError("plan not found"))
             days, gb = plan["days"], plan["gb"]

@@ -33,7 +33,7 @@
 {% if user.role=='admin' or user.can_renew %}
 <form method="post" action="{{ url_for('peer_do', pid=p.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="renew"><div class="row">
 <div><label>{{ t('plan') }}</label><select name="plan_id">{% if user.role=='admin' %}<option value="">{{ t('none') }}</option>{% endif %}{% for pl in plans %}<option value="{{ pl.id }}">{{ pl.name }}</option>{% endfor %}</select></div>
-{% if user.role=='admin' %}<div><label>{{ t('days') }}</label><input name="days" type="number" value="30"></div><div><label>{{ t('volume_gb') }}</label><input name="gb" type="number" step="any" value="0"></div>{% endif %}</div>
+{% if user.role=='admin' %}<div><label>{{ t('days') }}</label><input name="days" type="number" value="30"></div><div><label>{{ t('volume_gb') }} (0 = {{ t('unlimited') }}, {{ t('none') }} = keep)</label><input name="gb" type="number" step="any" placeholder="-"></div>{% endif %}</div>
 {% if user.role=='admin' %}<label><input type="checkbox" name="reset" checked> {{ t('reset_usage') }}</label>{% endif %}
 <p><button class="btn o">{{ t('renew') }}</button></p></form>{% endif %}</details></div>
 {% endblock %}
