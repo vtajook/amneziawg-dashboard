@@ -483,8 +483,13 @@ def cleanup_expired():
         db.audit("system", "auto-delete", p["name"])
 
 
+def engine_kind():
+    """'kernel' (fast, in-kernel module) or 'userspace' (amneziawg-go)."""
+    return "kernel" if os.path.exists("/sys/module/amneziawg") else "userspace"
+
+
 def server_info():
-    info = {}
+    info = {"engine": engine_kind(), "cores": os.cpu_count()}
     try:
         info["load"] = os.getloadavg()[0]
         mem = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")}

@@ -36,6 +36,11 @@ def name_of(a):
     return n
 
 
+def engine_kind():
+    """'kernel' (fast, in-kernel module) or 'userspace' (amneziawg-go)."""
+    return "kernel" if os.path.exists("/sys/module/amneziawg") else "userspace"
+
+
 def op_info(a):
     out_if, ip = "eth0", ""
     try:
@@ -46,7 +51,7 @@ def op_info(a):
     except Exception:
         pass
     return {"version": VERSION, "hostname": socket.gethostname(), "out_iface": out_if, "pub_ip": ip,
-            "load": os.getloadavg()[0] if hasattr(os, "getloadavg") else 0}
+            "load": os.getloadavg()[0] if hasattr(os, "getloadavg") else 0, "engine": engine_kind(), "cores": os.cpu_count()}
 
 
 def op_write_conf(a):

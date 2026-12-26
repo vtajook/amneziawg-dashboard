@@ -32,6 +32,10 @@ def run_checks():
     except OSError:
         fwd = dry
     out.append(_c("ip_forward", "IPv4 forwarding", "ok" if fwd else "fail", "" if fwd else "disabled, users have no internet", "" if fwd else "ip_forward"))
+    import core
+    ek = core.engine_kind()
+    out.append(_c("engine", "Engine", "ok" if (dry or ek == "kernel") else "warn",
+                  "kernel module (fast)" if ek == "kernel" else "userspace amneziawg-go: uses much more CPU. Run install.sh, option 6, to build the kernel module"))
     du = shutil.disk_usage("/")
     pct = round(du.used * 100 / du.total)
     out.append(_c("disk", "Disk", "ok" if pct < 90 else "warn", "%d%% used" % pct))

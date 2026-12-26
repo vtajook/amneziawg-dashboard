@@ -93,8 +93,81 @@ if [ "$REBUILD" = 1 ] || ! command -v awg >/dev/null || ! command -v awg-quick >
   make -C /usr/local/src/amneziawg-tools/src install WITH_WGQUICK=yes WITH_SYSTEMDUNITS=no
 fi
 AWGQ="$(command -v awg-quick)"; AWG="$(command -v awg)"
+
+# ---------------------------------------------------------------- kernel engine (fastest: runs inside the kernel like WireGuard)
+# AD_ENGINE=userspace skips it. If the module cannot be built, or cannot run the obfuscation
+# settings the panel uses, awg-quick falls back to amneziawg-go by itself.
+kernel_selftest() {
+  modprobe amneziawg 2>/dev/null || return 1
+  ip link del awgselftest 2>/dev/null || true
+  ip link add awgselftest type amneziawg 2>/dev/null || return 1
+  K="$(awg genkey)"; HK="$(head -c 32 /dev/urandom | base64)"
+  cat > /tmp/awgselftest.conf <<CONF
+[Interface]
+PrivateKey = $K
+ListenPort = 51999
+Jc = 5
+Jmin = 50
+Jmax = 800
+S1 = 40
+S2 = 70
+S3 = 16
+S4 = 8
+H1 = 123456
+H2 = 234567
+H3 = 345678
+H4 = 456789
+HeaderProtectionKey = $HK
+ContentPaddingAddition = 10-50
+RekeyAfterTime = 100-150
+RekeyTimeout = 4-7
+RejectAfterTime = 180-240
+KeepaliveTimeout = 8-20
+MaxHandshakeAttempts = 12-18
+RandomTrailers = on
+DisableCookies = off
+I1 = <b 0x000100002112a442><r 12>
+CONF
+  local ok=0
+  awg setconf awgselftest /tmp/awgselftest.conf >/dev/null 2>&1 && ok=1
+  ip link del awgselftest 2>/dev/null || true
+  rm -f /tmp/awgselftest.conf
+  [ "$ok" = 1 ]
+}
+if [ "${AD_ENGINE:-auto}" != userspace ] && { [ "$REBUILD" = 1 ] || ! modinfo amneziawg >/dev/null 2>&1; }; then
+  say "Building the AmneziaWG kernel module (fast engine)"
+  rm -f /etc/modprobe.d/amneziawg-off.conf
+  apt-get install -y "linux-headers-$(uname -r)" build-essential dkms >/dev/null 2>&1 || apt-get install -y "linux-headers-$(uname -r)" build-essential >/dev/null 2>&1 || true
+  rm -rf /usr/local/src/amneziawg-kmod
+  if git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-linux-kernel-module /usr/local/src/amneziawg-kmod >/dev/null 2>&1; then
+    KM=/usr/local/src/amneziawg-kmod/src
+    if command -v dkms >/dev/null; then      # rebuilt automatically after kernel updates
+      dkms remove -m amneziawg -v 1.0.0 --all >/dev/null 2>&1 || true
+      rm -rf /usr/src/amneziawg-1.0.0
+      { make -C "$KM" dkms-install && dkms add -m amneziawg -v 1.0.0 && dkms build -m amneziawg -v 1.0.0 && dkms install -m amneziawg -v 1.0.0 --force; } >/tmp/awg-kmod.log 2>&1 \
+        || { make -C "$KM" >>/tmp/awg-kmod.log 2>&1 && make -C "$KM" install >>/tmp/awg-kmod.log 2>&1; } || true
+    else
+      { make -C "$KM" && make -C "$KM" install; } >/tmp/awg-kmod.log 2>&1 || true
+    fi
+    depmod -a 2>/dev/null || true
+  fi
+fi
+ENGINE=userspace
+if [ "${AD_ENGINE:-auto}" != userspace ] && modinfo amneziawg >/dev/null 2>&1; then
+  if kernel_selftest; then
+    ENGINE=kernel
+    echo amneziawg > /etc/modules-load.d/amneziawg.conf
+  else
+    echo "Kernel module cannot run the panel's settings, using amneziawg-go (userspace)."
+    rmmod amneziawg 2>/dev/null || true
+    echo "blacklist amneziawg" > /etc/modprobe.d/amneziawg-off.conf
+    rm -f /etc/modules-load.d/amneziawg.conf
+  fi
+fi
+say "Engine: $ENGINE"
+mkdir -p /etc/amnezia; echo "$ENGINE" > /etc/amnezia/engine
 if [ "$ENGINE_ONLY" = 1 ]; then
-  say "Engine updated: $(amneziawg-go --version 2>&1 | head -1)"
+  say "Engine updated: $ENGINE ($(amneziawg-go --version 2>&1 | head -1))"
   for u in $(systemctl list-units --plain --no-legend 'awg-quick@*' | awk '{print $1}'); do systemctl restart "$u"; echo "restarted $u"; done
   exit 0
 fi

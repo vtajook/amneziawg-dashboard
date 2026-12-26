@@ -33,6 +33,7 @@
 <div class="stat"><span>{{ t('load') }}</span><b>{{ srv.get('load','-') }}</b></div>
 <div class="stat"><span>{{ t('memory') }}</span><b>{{ srv.get('mem_pct','-') }}%</b></div>
 <div class="stat"><span>{{ t('disk') }}</span><b>{{ srv.get('disk_pct','-') }}%</b></div>
-<div class="stat"><span>{{ t('uptime_h') }}</span><b>{{ srv.get('uptime_h','-') }}</b></div></div></div>
+<div class="stat"><span>{{ t('uptime_h') }}</span><b>{{ srv.get('uptime_h','-') }}</b></div>
+<div class="stat"><span>{{ t('engine') }}</span><b style="font-size:17px">{{ t('engine_'+srv.engine) }}</b></div></div></div>
 {% else %}<div class="card"><h2>{{ t('balance') }}</h2><b style="font-size:24px">{{ '{:,}'.format(user.balance) }}</b></div>{% endif %}
 {% endblock %}

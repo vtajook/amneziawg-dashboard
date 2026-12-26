@@ -272,7 +272,10 @@ limited=limited
 online_now=online now
 page=page
 days_short=days
-plan_left_hint=plan days / days left"""
+plan_left_hint=plan days / days left
+engine=Engine
+engine_kernel=Kernel (fast)
+engine_userspace=Userspace (slower)"""
 
 _FA = """dashboard=داشبورد
 peers=اکانت‌ها
@@ -546,7 +549,10 @@ limited=محدود
 online_now=آنلاین الان
 page=صفحه
 days_short=روز
-plan_left_hint=روزهای پلن / روزهای مانده"""
+plan_left_hint=روزهای پلن / روزهای مانده
+engine=موتور
+engine_kernel=کرنل (سریع)
+engine_userspace=یوزراسپیس (کندتر)"""
 
 
 def _parse(s):
