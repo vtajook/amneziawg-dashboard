@@ -1143,7 +1143,9 @@ def api_live():
             out[p["id"]] = {"online": bool(p["last_handshake"] and t - p["last_handshake"] < 180), "state": st,
                             "state_t": i18n.make_t(g.lang)(st), "used": i18n.fmt_bytes(core.used(p)),
                             "seen": i18n.fmt_date(p["last_handshake"], g.lang, True) if p["last_handshake"] else i18n.make_t(g.lang)("never"),
-                            "limit": lim.get(p["id"]), "speed": _speed_txt(core._peer_rate.get(p["id"]), t)}
+                            "limit": lim.get(p["id"]), "speed": _speed_txt(core._peer_rate.get(p["id"]), t),
+                            # server side: tx = sent to the user (download), rx = upload
+                            "down": i18n.fmt_bytes(p["used_tx"]), "up": i18n.fmt_bytes(p["used_rx"])}
     res = {"peers": out, "ts": t}
     if request.args.get("stats"):
         owner = None if g.user["role"] == "admin" else g.user["id"]

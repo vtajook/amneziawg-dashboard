@@ -534,7 +534,7 @@ def _loop():
                 cleanup_expired()
         except Exception as e:  # keep the loop alive
             print("monitor error:", e, flush=True)
-        time.sleep(int(os.environ.get("AD_INTERVAL", "15")))
+        time.sleep(int(os.environ.get("AD_INTERVAL", "10")))
 
 
 def start_monitor():
