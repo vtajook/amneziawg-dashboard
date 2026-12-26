@@ -166,6 +166,10 @@ if [ "${AD_ENGINE:-auto}" != userspace ] && modinfo amneziawg >/dev/null 2>&1; t
 fi
 say "Engine: $ENGINE"
 mkdir -p /etc/amnezia; echo "$ENGINE" > /etc/amnezia/engine
+if [ "$ENGINE" = kernel ] && [ "$ENGINE_ONLY" != 1 ] && pgrep -x amneziawg-go >/dev/null 2>&1; then
+  # running interfaces still use the slow engine: restart them on the kernel module
+  for u in $(systemctl list-units --plain --no-legend 'awg-quick@*' | awk '{print $1}'); do systemctl restart "$u" && echo "switched $u to the kernel engine"; done
+fi
 if [ "$ENGINE_ONLY" = 1 ]; then
   say "Engine updated: $ENGINE ($(amneziawg-go --version 2>&1 | head -1))"
   for u in $(systemctl list-units --plain --no-legend 'awg-quick@*' | awk '{print $1}'); do systemctl restart "$u"; echo "restarted $u"; done
