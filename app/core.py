@@ -213,7 +213,7 @@ def create_interface(f):
                private_key=priv, public_key=engine.pub_from_private(priv), profile=profile,
                params=__import__("json").dumps(engine.gen_params(profile)),
                sig_preset=f.get("sig_preset", "standard"), sig_value=f.get("sig_value", ""), enabled=1, node_id=node_id)
-    ipaddress.ip_interface(row["address"])
+    _check_subnet_free(row["address"])
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,15}", row["name"]):
         raise ValueError("bad interface name")
     iid = db.x("INSERT INTO interfaces(%s) VALUES(%s)" % (",".join(row), ",".join("?" * len(row))), tuple(row.values()))
@@ -225,6 +225,16 @@ def create_interface(f):
         raise ValueError(str(e))
     ok, msg = engine.up(iface)
     return iid, ok, msg
+
+
+def _check_subnet_free(cidr, skip_id=None):
+    """Interface subnets must not overlap (two interfaces giving out the same IPs breaks routing)."""
+    net = ipaddress.ip_interface(cidr).network
+    if net.prefixlen < 16 or net.prefixlen > 29:
+        raise ValueError("subnet must be between /16 and /29 (default /20 = 4094 users)")
+    for i in db.all_ifaces():
+        if i["id"] != skip_id and ipaddress.ip_interface(i["address"]).network.overlaps(net):
+            raise ValueError("subnet overlaps %s (%s)" % (i["name"], i["address"]))
 
 
 def import_interface(name):

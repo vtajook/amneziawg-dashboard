@@ -40,5 +40,11 @@
 <div><label>{{ t('cfg_type') }}</label>{{ typesel() }}</div>
 {% if user.role=='admin' %}<div><label>{{ t('renew') }}: {{ t('days') }}</label><input type="number" name="days" value="30"></div>{% endif %}
 <div><button class="btn" data-confirm="{{ t('confirm') }}">{{ t('apply') }}</button></div></div></form>
-{% if pages>1 %}<div class="top">{% for n in range(1,pages+1) %}<a class="btn s {{ '' if n==page else 'g' }}" href="?page={{ n }}&q={{ qs }}&state={{ state }}&interface={{ iid }}">{{ n }}</a>{% endfor %}</div>{% endif %}
+{% set base = '?q=' ~ (qs|urlencode) ~ '&state=' ~ state ~ '&interface=' ~ iid ~ '&per=' ~ per %}
+<div class="pager">
+{% if pages>1 %}{% if page>1 %}<a class="btn s g" href="{{ base }}&page={{ page-1 }}">‹</a>{% endif %}
+{% for n in range(1,pages+1) %}{% if n==1 or n==pages or (n-page)|abs<=2 %}<a class="btn s {{ '' if n==page else 'g' }}" href="{{ base }}&page={{ n }}">{{ n }}</a>{% elif (n-page)|abs==3 %}<span class="mut">…</span>{% endif %}{% endfor %}
+{% if page<pages %}<a class="btn s g" href="{{ base }}&page={{ page+1 }}">›</a>{% endif %}{% endif %}
+<form method="get" style="display:inline-flex;gap:6px;align-items:center"><input type="hidden" name="q" value="{{ qs }}"><input type="hidden" name="state" value="{{ state }}"><input type="hidden" name="interface" value="{{ iid }}">
+<select name="per" onchange="this.form.submit()">{% for n in [25,50,100,200,500] %}<option value="{{ n }}" {{ 'selected' if n==per }}>{{ n }} / {{ t('page') }}</option>{% endfor %}</select></form></div>
 {% endblock %}

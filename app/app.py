@@ -379,11 +379,17 @@ def peers():
     rows = [peer_view(p) for p in db.q(sql + " ORDER BY id DESC", args)]
     if state:
         rows = [p for p in rows if p["state"] == state or (state == "online" and p["online"])]
-    page = max(1, int(request.args.get("page", 1) or 1))
-    per = 50
+    try:
+        page = max(1, int(request.args.get("page", 1) or 1))
+        per = int(request.args.get("per") or session.get("per") or 50)
+    except ValueError:
+        page, per = 1, 50
+    per = per if per in (25, 50, 100, 200, 500) else 50
+    session["per"] = per
     pages = max(1, (len(rows) + per - 1) // per)
+    page = min(page, pages)
     plans = db.q("SELECT * FROM plans WHERE active=1 ORDER BY id")
-    return render_template("peers.html", cfg_types=list(engine.CFG_TYPES), rows=rows[(page - 1) * per:page * per], total=len(rows), page=page, pages=pages,
+    return render_template("peers.html", cfg_types=list(engine.CFG_TYPES), rows=rows[(page - 1) * per:page * per], total=len(rows), page=page, pages=pages, per=per,
                            ifaces=allowed_ifaces(g.user), plans=plans, qs=qs, state=state, iid=iid, tests_left=(max(0, g.user["max_tests"] - db.q("SELECT COUNT(*) c FROM peers WHERE owner_id=? AND is_test=1", (g.user["id"],), one=True)["c"]) if g.user["role"] != "admin" else None))
 
 
@@ -899,6 +905,7 @@ def interface_page(iid):
             if a == "save":
                 if f["address"] != i["address"]:
                     engine.validate_resize(i["address"], f["address"])
+                    core._check_subnet_free(f["address"], skip_id=iid)
                 db.x("""UPDATE interfaces SET address=?, listen_port=?, endpoint_host=?, endpoint_port=?, dns=?, mtu=?,
                         out_iface=?, pub_ip=?, extra_ports=?, sig_preset=?, sig_value=? WHERE id=?""",
                      (f["address"], int(f["listen_port"]), f["endpoint_host"].strip(), int(f["endpoint_port"] or f["listen_port"]),

@@ -269,7 +269,8 @@ move_hint=Moves this interface with all its users, keys and settings to another 
 move_to=Move to
 local_server=This server (main)
 limited=limited
-online_now=online now"""
+online_now=online now
+page=page"""
 
 _FA = """dashboard=داشبورد
 peers=اکانت‌ها
@@ -540,7 +541,8 @@ move_hint=این اینترفیس را با همه کاربران، کلیدها
 move_to=انتقال به
 local_server=این سرور (اصلی)
 limited=محدود
-online_now=آنلاین الان"""
+online_now=آنلاین الان
+page=صفحه"""
 
 
 def _parse(s):

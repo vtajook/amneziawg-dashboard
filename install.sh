@@ -9,7 +9,7 @@ set -euo pipefail
 REPO="${AD_REPO:-https://github.com/vtajook/amneziawg-dashboard.git}"
 DIR=/opt/amnezia-dashboard
 PORT="${AD_PORT:-8090}"
-REBUILD=0; UPDATE=0; NODE=0; NODE_PORT=8787; NODE_TOKEN=""; DOMAIN=""; ADMIN_USER=""; ADMIN_PASS=""; TUNE_ONLY=0; PANEL=0
+ENGINE_ONLY=0; REBUILD=0; UPDATE=0; NODE=0; NODE_PORT=8787; NODE_TOKEN=""; DOMAIN=""; ADMIN_USER=""; ADMIN_PASS=""; TUNE_ONLY=0; PANEL=0
 ARGC=$#
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -39,7 +39,8 @@ if [ "$ARGC" = 0 ] && [ -r /dev/tty ]; then
   echo "  3) Update panel"
   echo "  4) Update node"
   echo "  5) Network tuning only"
-  read -rp "  Choose [1-5]: " CH </dev/tty
+  echo "  6) Update AmneziaWG engine to the latest version"
+  read -rp "  Choose [1-6]: " CH </dev/tty
   case "$CH" in
     1) PANEL=1
        read -rp "  Domain for HTTPS (empty = no HTTPS, use IP): " DOMAIN </dev/tty
@@ -51,6 +52,7 @@ if [ "$ARGC" = 0 ] && [ -r /dev/tty ]; then
     3) UPDATE=1 ;;
     4) NODE=1; UPDATE=1 ;;
     5) TUNE_ONLY=1 ;;
+    6) REBUILD=1; ENGINE_ONLY=1 ;;
     *) echo "nothing chosen"; exit 1 ;;
   esac
 fi
@@ -73,7 +75,8 @@ if [ "$REBUILD" = 1 ] || ! command -v amneziawg-go >/dev/null; then
   fi
   if [ "$GOOK" = 0 ]; then
     case "$(uname -m)" in x86_64) GA=amd64 ;; aarch64) GA=arm64 ;; *) echo "unsupported arch"; exit 1 ;; esac
-    wget -qO /tmp/go.tgz "https://go.dev/dl/go1.23.4.linux-$GA.tar.gz"
+    GOV="$(curl -fsSL --max-time 15 'https://go.dev/VERSION?m=text' 2>/dev/null | head -1)"; case "$GOV" in go1.*) ;; *) GOV=go1.24.4 ;; esac
+    wget -qO /tmp/go.tgz "https://go.dev/dl/$GOV.linux-$GA.tar.gz"
     rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz
   fi
   export PATH="$PATH:/usr/local/go/bin" GOTOOLCHAIN=auto
@@ -90,6 +93,11 @@ if [ "$REBUILD" = 1 ] || ! command -v awg >/dev/null || ! command -v awg-quick >
   make -C /usr/local/src/amneziawg-tools/src install WITH_WGQUICK=yes WITH_SYSTEMDUNITS=no
 fi
 AWGQ="$(command -v awg-quick)"; AWG="$(command -v awg)"
+if [ "$ENGINE_ONLY" = 1 ]; then
+  say "Engine updated: $(amneziawg-go --version 2>&1 | head -1)"
+  for u in $(systemctl list-units --plain --no-legend 'awg-quick@*' | awk '{print $1}'); do systemctl restart "$u"; echo "restarted $u"; done
+  exit 0
+fi
 mkdir -p /etc/amnezia/amneziawg
 cat > /etc/systemd/system/awg-quick@.service <<EOF
 [Unit]
