@@ -175,6 +175,9 @@ def host_ips(cidr):
 def alloc_ip(cidr, used):
     server = ipaddress.ip_interface(cidr).ip
     for h in host_ips(cidr):
+        # skip x.x.x.0 / x.x.x.255 inside big subnets: some client apps treat them as network/broadcast
+        if h.version == 4 and (int(h) & 0xff) in (0, 255):
+            continue
         if h != server and str(h) not in used:
             return str(h)
     raise RuntimeError("no free IP in %s" % cidr)

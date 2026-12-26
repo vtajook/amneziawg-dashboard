@@ -54,13 +54,61 @@ def iface_up(iface, max_age=60):
     return up
 
 
-def net_rates():
-    """Current user traffic in bit/s: local, nodes and total (download, upload)."""
+_ctr = {}         # iface_id -> (rx_bytes, tx_bytes, ts) last counter sample
+_live = {}        # iface_id -> (down_bps, up_bps, ts) speed from interface counters
+_peer_rate = {}   # peer_id -> (down_bps, up_bps, ts) from the monitor
+
+
+def _sample_counters(ifaces):
+    """Read interface byte counters (this server: /sys, nodes: one call per node)."""
+    import nodes
+    now_t = time.time()
+    by_node, out = {}, {}
+    for i in ifaces:
+        if i.get("node"):
+            by_node.setdefault(i["node_id"], (i["node"], []))[1].append(i)
+            continue
+        try:
+            base = "/sys/class/net/%s/statistics/" % i["name"]
+            out[i["id"]] = (int(open(base + "rx_bytes").read()), int(open(base + "tx_bytes").read()), now_t)
+        except (OSError, ValueError):
+            pass
+    for node, its in by_node.values():
+        try:
+            r = nodes.rpc(node, "netstat", timeout=4, names=[i["name"] for i in its])
+            for i in its:
+                v = (r.get("c") or {}).get(i["name"])
+                if v:
+                    out[i["id"]] = (int(v[0]), int(v[1]), now_t)
+        except (RuntimeError, AttributeError):
+            pass
+    for iid, (rx, tx, ts) in out.items():
+        prev = _ctr.get(iid)
+        if prev and ts - prev[2] >= 1.5:
+            el = ts - prev[2]
+            drx, dtx = rx - prev[0], tx - prev[1]
+            if drx >= 0 and dtx >= 0:     # counters reset when the interface restarts
+                # server side: tx = sent to users (download), rx = from users (upload)
+                _live[iid] = (int(dtx * 8 / el), int(drx * 8 / el), ts)
+            _ctr[iid] = (rx, tx, ts)
+        elif not prev:
+            _ctr[iid] = (rx, tx, ts)
+
+
+_last_sample = {"ts": 0.0}
+
+
+def net_rates(max_age=2.0):
+    """Live user traffic in bit/s from interface counters: local, nodes, total -> [download, upload]."""
+    ifs = [i for i in db.all_ifaces() if i["enabled"]]
+    if time.time() - _last_sample["ts"] >= max_age:
+        _last_sample["ts"] = time.time()
+        _sample_counters(ifs)
     t = time.time()
     out = {"local": [0, 0], "nodes": [0, 0]}
-    for i in db.all_ifaces():
-        r = _rates.get(i["id"])
-        if not r or t - r[2] > 90:
+    for i in ifs:
+        r = _live.get(i["id"]) or _rates.get(i["id"])
+        if not r or t - r[2] > 120:
             continue
         k = "nodes" if i.get("node_id") else "local"
         out[k][0] += r[0]
@@ -375,6 +423,12 @@ def _tick_iface(iface, t, mode, su_ips, su_window):
         if s:
             drx = s["rx"] - p["last_rx"] if s["rx"] >= p["last_rx"] else s["rx"]
             dtx = s["tx"] - p["last_tx"] if s["tx"] >= p["last_tx"] else s["tx"]
+            pt = _peer_rate.get(p["id"])
+            if pt and time.time() - pt[2] > 1:
+                el = time.time() - pt[2]
+                _peer_rate[p["id"]] = (int(dtx * 8 / el), int(drx * 8 / el), time.time())
+            else:
+                _peer_rate[p["id"]] = (0, 0, time.time())
             p["used_rx"] += drx
             p["used_tx"] += dtx
             tot_rx += drx
@@ -468,6 +522,7 @@ def _loop():
             backup.scheduled_tick()
             trafficctl.tick()
             fairuse.tick()
+            net_rates(max_age=5)          # keeps the live speed warm
             _alerts()
             if time.time() - last_clean > 3600:
                 last_clean = time.time()

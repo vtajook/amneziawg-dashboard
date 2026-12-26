@@ -200,7 +200,21 @@ def op_ratelimit(a):
     return {"limited": len(limits)}
 
 
-OPS = {"ratelimit": op_ratelimit, "info": op_info, "write_conf": op_write_conf, "is_up": op_is_up, "up": _svc("up"), "down": _svc("down"),
+def op_netstat(a):
+    """Byte counters of interfaces {name: [rx, tx]} for live speed."""
+    out = {}
+    for n in a.get("names") or []:
+        if not NAME_RE.match(str(n)):
+            continue
+        try:
+            base = "/sys/class/net/%s/statistics/" % n
+            out[n] = [int(open(base + "rx_bytes").read()), int(open(base + "tx_bytes").read())]
+        except (OSError, ValueError):
+            pass
+    return {"ts": time.time(), "c": out}
+
+
+OPS = {"netstat": op_netstat, "ratelimit": op_ratelimit, "info": op_info, "write_conf": op_write_conf, "is_up": op_is_up, "up": _svc("up"), "down": _svc("down"),
        "restart": _svc("restart"), "syncconf": op_syncconf, "dump": op_dump, "journal": op_journal,
        "delete_conf": op_delete_conf, "block_apply": op_block_apply, "fix": op_fix, "health": op_health}
 

@@ -5,7 +5,7 @@
 <div class="card"><div class="grid">
 <div class="stat"><span>{{ t('status') }}</span><b style="font-size:18px">{{ t(p.state) }}</b></div>
 <div class="stat"><span>{{ t('used') }}</span><b style="font-size:18px" class="ltr">{{ fmt_bytes(p.used) }}</b></div>
-<div class="stat"><span>{{ t('expires') }}</span><b style="font-size:18px">{% if p.expire_at %}{{ fmt_date(p.expire_at) }}{% elif p.start_on_connect %}⏳ {{ p.duration_days }}d{% else %}∞{% endif %}</b></div>
+<div class="stat"><span>{{ t('expires') }}</span><b style="font-size:18px">{% if p.expire_at %}<span class="ltr">{{ p.plan_days }}/{{ p.days_left }}</span> {{ t('days_short') }}<div class="mut" style="font-size:12px;font-weight:500">{{ fmt_date(p.expire_at) }}</div>{% elif p.start_on_connect %}⏳ {{ p.duration_days }}d{% else %}∞{% endif %}</b></div>
 <div class="stat"><span>{{ t('ip') }}</span><b style="font-size:18px" class="ltr">{{ p.ip }}</b></div></div>
 {% if p.quota_bytes %}<div class="bar" style="margin-top:12px"><i style="width:{{ [100, (p.used*100/p.quota_bytes)|int]|min }}%"></i></div><div class="mut ltr" style="font-size:12px;margin-top:4px">{{ fmt_bytes(p.used) }} / {{ fmt_bytes(p.quota_bytes) }}</div>{% endif %}
 <p class="mut">{{ t('last_seen') }}: {{ fmt_date(p.last_handshake, True) if p.last_handshake else t('never') }} <span class="ltr">{{ p.last_endpoint }}</span><br>{{ t('endpoint') }}: <span class="ltr">{{ ep }}</span> · {{ t('interface') }}: {{ iface.name }}</p>

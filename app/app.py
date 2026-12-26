@@ -197,7 +197,12 @@ def peer_view(p, ifaces=None):
     p["used"] = core.used(p)
     p["online"] = bool(p["last_handshake"] and t - p["last_handshake"] < 180)
     p["limit_mbit"] = fairuse.limited_ids().get(p["id"])
-    p["days_left"] = int((p["expire_at"] - t) / 86400) if p["expire_at"] else None
+    # plan length and days left, shown as "90/23"
+    if p["expire_at"]:
+        p["plan_days"] = max(1, int(round((p["expire_at"] - fairuse._anchor(p)) / 86400)))
+    else:
+        p["plan_days"] = p["duration_days"] or 0
+    p["days_left"] = max(0, -(-(p["expire_at"] - t) // 86400)) if p["expire_at"] else None   # rounded up: 90/90 right after purchase
     return p
 
 
@@ -1106,6 +1111,20 @@ def speed_limit():
 
 
 # ---------------------------------------------------------------- live data for pages (no full reload)
+def _bps(v):
+    v = float(v or 0)
+    if v >= 1e9:
+        return "%.2f Gbit/s" % (v / 1e9)
+    if v >= 1e6:
+        return "%.1f Mbit/s" % (v / 1e6)
+    return "%d Kbit/s" % (v / 1e3)
+
+
+def _speed_txt(r, t):
+    if not r or t - r[2] > 60 or (r[0] < 8000 and r[1] < 8000):
+        return ""
+    return "↓ %s ↑ %s" % (_bps(r[0]), _bps(r[1]))
+
 @app.route("/api/live")
 @login_required
 def api_live():
@@ -1124,7 +1143,7 @@ def api_live():
             out[p["id"]] = {"online": bool(p["last_handshake"] and t - p["last_handshake"] < 180), "state": st,
                             "state_t": i18n.make_t(g.lang)(st), "used": i18n.fmt_bytes(core.used(p)),
                             "seen": i18n.fmt_date(p["last_handshake"], g.lang, True) if p["last_handshake"] else i18n.make_t(g.lang)("never"),
-                            "limit": lim.get(p["id"])}
+                            "limit": lim.get(p["id"]), "speed": _speed_txt(core._peer_rate.get(p["id"]), t)}
     res = {"peers": out, "ts": t}
     if request.args.get("stats"):
         owner = None if g.user["role"] == "admin" else g.user["id"]
@@ -1133,8 +1152,7 @@ def api_live():
         res["stats"]["traffic"] = i18n.fmt_bytes(st.get("traffic", 0))
         if g.user["role"] == "admin":
             r = core.net_rates()
-            fmt = lambda v: "%.1f Mbit/s" % (v / 1e6)
-            res["rates"] = {k: {"down": fmt(v[0]), "up": fmt(v[1])} for k, v in r.items()}
+            res["rates"] = {k: {"down": _bps(v[0]), "up": _bps(v[1])} for k, v in r.items()}
             res["ifaces"] = {i["id"]: core.iface_up(i) for i in db.all_ifaces()}
             res["limited"] = len(fairuse.status()["limited"])
     return jsonify(res)

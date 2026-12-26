@@ -270,7 +270,9 @@ move_to=Move to
 local_server=This server (main)
 limited=limited
 online_now=online now
-page=page"""
+page=page
+days_short=days
+plan_left_hint=plan days / days left"""
 
 _FA = """dashboard=داشبورد
 peers=اکانت‌ها
@@ -542,7 +544,9 @@ move_to=انتقال به
 local_server=این سرور (اصلی)
 limited=محدود
 online_now=آنلاین الان
-page=صفحه"""
+page=صفحه
+days_short=روز
+plan_left_hint=روزهای پلن / روزهای مانده"""
 
 
 def _parse(s):

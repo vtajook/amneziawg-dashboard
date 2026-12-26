@@ -32,8 +32,8 @@
 <td><input type="checkbox" name="ids" value="{{ p.id }}"></td>
 <td><span class="dot {{ 'on' if p.online }}" data-f="dot"></span><a href="{{ url_for('peer_page', pid=p.id) }}">{{ p.name }}</a>{% if p.flagged==2 %} ⚠{% endif %} <span class="bd quota ltr" data-f="limit" {{ '' if p.limit_mbit else 'hidden' }}>{{ p.limit_mbit or '' }} Mbit</span></td>
 <td class="ltr">{{ p.ip }}</td><td><span class="bd {{ p.state }}" data-f="state">{{ t(p.state) }}</span></td>
-<td class="ltr"><span data-f="used">{{ fmt_bytes(p.used) }}</span>{% if p.quota_bytes %} / {{ fmt_bytes(p.quota_bytes) }}{% endif %}</td>
-<td>{% if p.expire_at %}{{ fmt_date(p.expire_at) }} <span class="mut">({{ p.days_left }})</span>{% elif p.start_on_connect %}⏳ {{ p.duration_days }}d{% else %}{{ t('unlimited') }}{% endif %}</td>
+<td class="ltr"><span data-f="used">{{ fmt_bytes(p.used) }}</span><div class="mut" style="font-size:11.5px" data-f="speed"></div>{% if p.quota_bytes %} / {{ fmt_bytes(p.quota_bytes) }}{% endif %}</td>
+<td>{% if p.expire_at %}<b class="ltr" title="{{ t('plan_left_hint') }}">{{ p.plan_days }}/{{ p.days_left }}</b> <span class="mut" style="font-size:12px">{{ t('days_short') }}</span><div class="mut" style="font-size:11.5px">{{ fmt_date(p.expire_at) }}</div>{% elif p.start_on_connect %}⏳ <span class="ltr">{{ p.duration_days }}/{{ p.duration_days }}</span> <span class="mut" style="font-size:12px">{{ t('days_short') }}</span>{% else %}{{ t('unlimited') }}{% endif %}</td>
 <td data-f="seen">{{ fmt_date(p.last_handshake, True) if p.last_handshake else t('never') }}</td></tr>{% endfor %}</table></div>
 <div class="row" style="margin-top:12px;align-items:end">
 <div><label>{{ t('bulk') }}</label><select name="a"><option value="enable">{{ t('enable') }}</option><option value="disable">{{ t('disable') }}</option><option value="type">{{ t('change_type') }}</option>{% if user.role=='admin' %}<option value="renew">{{ t('renew') }}</option>{% endif %}{% if user.role=='admin' or user.can_delete %}<option value="delete">{{ t('delete') }}</option>{% endif %}</select></div>
