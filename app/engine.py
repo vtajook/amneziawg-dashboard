@@ -197,6 +197,9 @@ def _rules(iface, op):
         "iptables -%s FORWARD -i %%i -j ACCEPT" % op,
         "iptables -%s FORWARD -o %%i -j ACCEPT" % op,
         "iptables -t nat -%s POSTROUTING -s %s -o %s -j MASQUERADE" % (op, net, out),
+        # TCP inside the tunnel uses a segment size that fits the tunnel MTU (no stalls on big downloads)
+        "iptables -t mangle -%s FORWARD -i %%i -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu" % op,
+        "iptables -t mangle -%s FORWARD -o %%i -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu" % op,
     ]
     for pt in [x.strip() for x in (iface.get("extra_ports") or "").split(",") if x.strip().isdigit()]:
         if iface.get("pub_ip"):

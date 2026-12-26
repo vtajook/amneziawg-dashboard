@@ -61,7 +61,9 @@ def init():
                  "ALTER TABLE users ADD COLUMN price_month INTEGER DEFAULT 0", "ALTER TABLE users ADD COLUMN price_gb INTEGER DEFAULT 0",
                  "ALTER TABLE users ADD COLUMN price_extra_month INTEGER DEFAULT 0", "ALTER TABLE users ADD COLUMN allowed_ifaces TEXT DEFAULT ''",
                  "ALTER TABLE users ADD COLUMN api_key_hash TEXT DEFAULT ''", "ALTER TABLE users ADD COLUMN max_tests INTEGER DEFAULT 3",
-                 "ALTER TABLE users ADD COLUMN totp_secret TEXT DEFAULT ''"):
+                 "ALTER TABLE users ADD COLUMN totp_secret TEXT DEFAULT ''",
+                 "ALTER TABLE peers ADD COLUMN fu_anchor INTEGER DEFAULT 0", "ALTER TABLE peers ADD COLUMN fu_idx INTEGER DEFAULT -1",
+                 "ALTER TABLE peers ADD COLUMN fu_base INTEGER DEFAULT 0"):
         try:
             c.execute(stmt)
         except sqlite3.OperationalError:

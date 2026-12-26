@@ -25,7 +25,8 @@ curl -X POST -H "Authorization: Bearer KEY" -d '{"days":30}' {{ base }}/api/v1/p
 <div><label>{{ t('test_days') }}</label><input name="test_days" type="number" value="{{ s.test_days }}"></div>
 <div><label>{{ t('test_gb') }}</label><input name="test_gb" type="number" step="any" value="{{ s.test_gb }}"></div>
 <div><label>{{ t('auto_delete') }}</label><input name="auto_delete_days" type="number" value="{{ s.auto_delete_days }}"></div>
-<div><label>{{ t('rate_limit') }}</label><input name="rate_limit" type="number" value="{{ s.rate_limit }}"></div></div>
+<div><label>{{ t('rate_limit') }}</label><input name="rate_limit" type="number" value="{{ s.rate_limit }}"></div>
+<div><label>{{ t('usage_mode') }}</label><select name="usage_mode"><option value="download" {{ 'selected' if s.usage_mode=='download' }}>{{ t('usage_download') }}</option><option value="total" {{ 'selected' if s.usage_mode=='total' }}>{{ t('usage_total') }}</option></select></div></div>
 <label><input type="checkbox" name="trust_proxy" {{ 'checked' if s.trust_proxy=='1' }}> {{ t('trust_proxy') }}</label>
 <label><input type="checkbox" name="hsts" {{ 'checked' if s.hsts=='1' }}> {{ t('hsts') }}</label>
 <p><button class="btn">{{ t('save') }}</button> <a class="btn g" href="{{ url_for('backup') }}">{{ t('backups') }}</a></p></form></div>{% endif %}

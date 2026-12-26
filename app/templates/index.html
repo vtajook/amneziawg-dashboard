@@ -1,13 +1,18 @@
 {% extends "base.html" %}{% block body %}
 <h1>{{ t('dashboard') }}</h1>
 <div class="grid">
-<div class="stat"><span>{{ t('total') }}</span><b>{{ st.get('total',0) }}</b></div>
-<div class="stat"><span>{{ t('online') }}</span><b>{{ st.get('online',0) }}</b></div>
-<div class="stat"><span>{{ t('active') }}</span><b>{{ st.get('active',0) }}</b></div>
-<div class="stat"><span>{{ t('expired') }}</span><b>{{ st.get('expired',0) }}</b></div>
-<div class="stat"><span>{{ t('quota') }}</span><b>{{ st.get('quota',0) }}</b></div>
-<div class="stat"><span>{{ t('traffic') }}</span><b style="font-size:20px" class="ltr">{{ fmt_bytes(st.get('traffic',0)) }}</b></div>
+<div class="stat"><span>{{ t('total') }}</span><b data-live-stat="total">{{ st.get('total',0) }}</b></div>
+<div class="stat"><span>{{ t('online') }}</span><b data-live-stat="online">{{ st.get('online',0) }}</b></div>
+<div class="stat"><span>{{ t('active') }}</span><b data-live-stat="active">{{ st.get('active',0) }}</b></div>
+<div class="stat"><span>{{ t('expired') }}</span><b data-live-stat="expired">{{ st.get('expired',0) }}</b></div>
+<div class="stat"><span>{{ t('quota') }}</span><b data-live-stat="quota">{{ st.get('quota',0) }}</b></div>
+<div class="stat"><span>{{ t('traffic') }}</span><b style="font-size:20px" class="ltr" data-live-stat="traffic">{{ fmt_bytes(st.get('traffic',0)) }}</b></div>
+{% if user.role=='admin' %}<a class="stat" href="{{ url_for('speed_limit') }}"><span>{{ t('speed_limit') }}</span><b data-live-stat="limited">{{ fu_count }}</b></a>{% endif %}
 </div>
+{% if rates %}<div class="card" style="margin-top:16px"><h2>{{ t('net_now') }}</h2><div class="grid">
+{% for k,lbl in [('total','net_total'),('local','net_local'),('nodes','net_nodes')] %}<div class="stat"><span>{{ t(lbl) }}</span>
+<b style="font-size:16px" class="ltr">↓ <span data-live-rate="{{ k }}.down">{{ '%.1f'|format(rates[k][0]/1e6) }} Mbit/s</span><br>↑ <span data-live-rate="{{ k }}.up">{{ '%.1f'|format(rates[k][1]/1e6) }} Mbit/s</span></b></div>{% endfor %}
+</div></div>{% endif %}
 {% if tr %}
 <div class="card" style="margin-top:16px"><h2>{{ t('traffic_30d') }}</h2>
 <div class="grid" style="margin-bottom:12px">
@@ -22,7 +27,7 @@
 {% endif %}
 {% if user.role=='admin' %}
 <div class="card" style="margin-top:16px"><h2>{{ t('interfaces') }}</h2><div class="tw"><table>
-{% for i in ifaces %}<tr><td><span class="dot {{ 'on' if i.up }}"></span>{% if i.node %}<span class="mut">{{ i.node.name }} / </span>{% endif %}<a href="{{ url_for('interface_page', iid=i.id) }}">{{ i.name }}</a></td><td class="ltr">{{ i.address }}</td><td>UDP {{ i.listen_port }}</td><td>{{ t('v_v31') if i.profile=='v31' else t('v_classic') }}</td><td>{{ t('running') if i.up else t('stopped') }}</td></tr>{% endfor %}
+{% for i in ifaces %}<tr><td><span class="dot {{ 'on' if i.up }}" data-live-iface="{{ i.id }}"></span>{% if i.node %}<span class="mut">{{ i.node.name }} / </span>{% endif %}<a href="{{ url_for('interface_page', iid=i.id) }}">{{ i.name }}</a></td><td class="ltr">{{ i.address }}</td><td>UDP {{ i.listen_port }}</td><td>{{ t('v_v31') if i.profile=='v31' else t('v_classic') }}</td><td>{{ t('running') if i.up else t('stopped') }}</td></tr>{% endfor %}
 </table></div></div>
 <div class="card"><h2>{{ t('server') }}</h2><div class="grid">
 <div class="stat"><span>{{ t('load') }}</span><b>{{ srv.get('load','-') }}</b></div>

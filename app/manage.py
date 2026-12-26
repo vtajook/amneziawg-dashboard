@@ -1,4 +1,4 @@
-"""CLI: python manage.py init | passwd USER [PASSWORD] | info"""
+"""CLI: python manage.py init | passwd USER [PASSWORD] | set KEY VALUE | info"""
 import secrets
 import sys
 import time
@@ -31,5 +31,8 @@ if __name__ == "__main__":
         pw = sys.argv[3] if len(sys.argv) > 3 else secrets.token_urlsafe(9)
         setpw(user, pw)
         print("USERNAME=%s\nPASSWORD=%s" % (user, pw))
+    elif cmd == "set" and len(sys.argv) > 3:
+        db.set_setting(sys.argv[2], sys.argv[3])
+        print("ok")
     else:
         print([u["username"] for u in db.q("SELECT username FROM users")])

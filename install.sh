@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
 # Amnezia Dashboard installer (Ubuntu/Debian). Usage:
-#   bash <(curl -Ls https://raw.githubusercontent.com/vtajook/amneziawg-dashboard/main/install.sh) [--port 8090] [--rebuild-engine] [--update]
+#   bash <(curl -Ls https://raw.githubusercontent.com/vtajook/amneziawg-dashboard/main/install.sh)            (menu)
+#   ... install.sh --panel [--domain panel.example.com] [--port 8090] [--user admin] [--pass PASSWORD]
+#   ... install.sh --node                                                          (node, prints address/token/fingerprint)
+#   ... install.sh --update | --node --update | --tune | --rebuild-engine
 set -euo pipefail
 
 REPO="${AD_REPO:-https://github.com/vtajook/amneziawg-dashboard.git}"
 DIR=/opt/amnezia-dashboard
 PORT="${AD_PORT:-8090}"
-REBUILD=0; UPDATE=0; NODE=0; NODE_PORT=8787; NODE_TOKEN=""
+REBUILD=0; UPDATE=0; NODE=0; NODE_PORT=8787; NODE_TOKEN=""; DOMAIN=""; ADMIN_USER=""; ADMIN_PASS=""; TUNE_ONLY=0; PANEL=0
+ARGC=$#
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) PORT="$2"; shift ;;
+    --panel) PANEL=1 ;;
+    --domain) DOMAIN="$2"; shift ;;
+    --user) ADMIN_USER="$2"; shift ;;
+    --pass) ADMIN_PASS="$2"; shift ;;
+    --tune) TUNE_ONLY=1 ;;
     --rebuild-engine) REBUILD=1 ;;
     --update) UPDATE=1 ;;
     --node) NODE=1 ;;
@@ -20,6 +29,32 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" = 0 ] || { echo "Run as root"; exit 1; }
+
+# ---------------------------------------------------------------- menu (no options given)
+if [ "$ARGC" = 0 ] && [ -r /dev/tty ]; then
+  echo
+  echo "  Amnezia Dashboard"
+  echo "  1) Install panel"
+  echo "  2) Install node (automatic: prints address, token and fingerprint)"
+  echo "  3) Update panel"
+  echo "  4) Update node"
+  echo "  5) Network tuning only"
+  read -rp "  Choose [1-5]: " CH </dev/tty
+  case "$CH" in
+    1) PANEL=1
+       read -rp "  Domain for HTTPS (empty = no HTTPS, use IP): " DOMAIN </dev/tty
+       DEFP=8090; [ -n "$DOMAIN" ] && DEFP=443
+       read -rp "  Panel port [$DEFP]: " P </dev/tty; PORT="${P:-$DEFP}"
+       read -rp "  Admin username [admin]: " ADMIN_USER </dev/tty; ADMIN_USER="${ADMIN_USER:-admin}"
+       read -rsp "  Admin password (empty = random): " ADMIN_PASS </dev/tty; echo ;;
+    2) NODE=1 ;;
+    3) UPDATE=1 ;;
+    4) NODE=1; UPDATE=1 ;;
+    5) TUNE_ONLY=1 ;;
+    *) echo "nothing chosen"; exit 1 ;;
+  esac
+fi
+[ -n "$DOMAIN" ] && [ "${AD_PORT:-}" = "" ] && [ "$PORT" = 8090 ] && [ "$ARGC" != 0 ] && PORT=443
 command -v apt-get >/dev/null || { echo "Only Debian/Ubuntu is supported"; exit 1; }
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 export DEBIAN_FRONTEND=noninteractive
@@ -73,43 +108,7 @@ ExecStop=$AWGQ down /etc/amnezia/amneziawg/%i.conf
 [Install]
 WantedBy=multi-user.target
 EOF
-cat > /etc/sysctl.d/98-amnezia-dashboard.conf <<EOF
-net.ipv4.ip_forward=1
-net.core.rmem_max=26214400
-net.core.wmem_max=26214400
-net.core.rmem_default=1048576
-net.core.wmem_default=1048576
-net.netfilter.nf_conntrack_max=262144
-EOF
-sysctl --system >/dev/null 2>&1 || true
 systemctl daemon-reload
-
-# ---------------------------------------------------------------- network tuning (RPS / UDP GRO), safe and optional
-cat > /usr/local/bin/amnezia-tune <<'EOF'
-#!/usr/bin/env bash
-DEV="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')"
-[ -n "$DEV" ] || exit 0
-ethtool -K "$DEV" rx-udp-gro-forwarding on rx-gro-list off >/dev/null 2>&1 || true
-N="$(nproc)"; MASK="$(printf '%x' $(( (1<<N) - 1 )))"
-for q in /sys/class/net/"$DEV"/queues/rx-*; do echo "$MASK" > "$q/rps_cpus" 2>/dev/null || true; done
-echo 32768 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || true
-for q in /sys/class/net/"$DEV"/queues/rx-*; do echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true; done
-exit 0
-EOF
-chmod +x /usr/local/bin/amnezia-tune
-cat > /etc/systemd/system/amnezia-tune.service <<'EOF'
-[Unit]
-Description=Amnezia network tuning
-After=network-online.target
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/local/bin/amnezia-tune
-[Install]
-WantedBy=multi-user.target
-EOF
-systemctl daemon-reload
-systemctl enable --now amnezia-tune.service >/dev/null 2>&1 || true
 
 get_src() {  # sets SRC to a directory that contains app/, agent/, requirements.txt, install.sh
   if [ -f "$SRC_DIR/app/app.py" ] && [ "$SRC_DIR" != "$DIR" ]; then SRC="$SRC_DIR"; return; fi
@@ -119,12 +118,26 @@ get_src() {  # sets SRC to a directory that contains app/, agent/, requirements.
   SRC="$DIR/.repo"
 }
 
+run_tune() {   # sysctls, conntrack, BBR, RPS (cron), log size limits
+  say "Network tuning"
+  if [ -f "$SRC/scripts/awg-net-tune.sh" ]; then
+    install -m 755 "$SRC/scripts/awg-net-tune.sh" /usr/local/sbin/awg-net-tune.sh
+    /usr/local/sbin/awg-net-tune.sh || true
+  fi
+}
+
+if [ "$TUNE_ONLY" = 1 ]; then get_src; run_tune; exit 0; fi
+
 # ---------------------------------------------------------------- node mode (agent only, no panel)
 if [ "$NODE" = 1 ]; then
   say "Installing node agent"
   get_src
   ND=/opt/amnezia-node; mkdir -p "$ND"
   cp "$SRC/agent/node_agent.py" "$ND/node_agent.py"
+  if [ -z "$NODE_TOKEN" ] && [ -f /etc/systemd/system/amnezia-node.service ]; then
+    NODE_TOKEN="$(sed -n 's/^Environment=AGENT_TOKEN=//p' /etc/systemd/system/amnezia-node.service | head -1)"
+    OLDP="$(sed -n 's/^Environment=AGENT_PORT=//p' /etc/systemd/system/amnezia-node.service | head -1)"; [ -n "$OLDP" ] && NODE_PORT="$OLDP"
+  fi
   [ -n "$NODE_TOKEN" ] || NODE_TOKEN="$(openssl rand -hex 24)"
   [ -f "$ND/cert.pem" ] || openssl req -x509 -newkey rsa:2048 -nodes -keyout "$ND/key.pem" -out "$ND/cert.pem" -days 3650 -subj "/CN=amnezia-node" >/dev/null 2>&1
   chmod 600 "$ND/key.pem"
@@ -146,6 +159,7 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload; systemctl enable --now amnezia-node; systemctl restart amnezia-node
+  run_tune
   if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow "$NODE_PORT/tcp" >/dev/null || true; ufw allow 443/udp >/dev/null || true; fi
   IP="$(curl -4s --max-time 5 ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')"
   FP="$(openssl x509 -in "$ND/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
@@ -165,6 +179,8 @@ if [ "$UPDATE" = 1 ] && [ -d "$DIR/app" ]; then
 fi
 get_src
 cp -r "$SRC/app" "$SRC/requirements.txt" "$DIR/"
+mkdir -p "$DIR/scripts"; cp -r "$SRC/scripts/." "$DIR/scripts/" 2>/dev/null || true
+run_tune
 [ -f "$SRC/VERSION" ] && cp "$SRC/VERSION" "$DIR/VERSION"
 cp "$SRC/install.sh" "$DIR/install.sh.new" && mv "$DIR/install.sh.new" "$DIR/install.sh"
 if [ -d "$SRC/.git" ]; then git -C "$SRC" rev-parse HEAD > "$DIR/COMMIT" 2>/dev/null || true; fi
@@ -174,6 +190,28 @@ python3 -m venv "$DIR/venv"
 
 [ -f /etc/amnezia-dashboard.env ] || echo "PORT=$PORT" > /etc/amnezia-dashboard.env
 [ "$UPDATE" = 1 ] || sed -i "s/^PORT=.*/PORT=$PORT/" /etc/amnezia-dashboard.env
+grep -q '^TLS_ARGS=' /etc/amnezia-dashboard.env || echo 'TLS_ARGS=' >> /etc/amnezia-dashboard.env
+if [ -n "$DOMAIN" ] && [ "$UPDATE" = 0 ]; then
+  say "HTTPS certificate for $DOMAIN"
+  apt-get install -y certbot >/dev/null
+  systemctl stop amnezia-dashboard 2>/dev/null || true
+  if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null || true; fi
+  if certbot certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email -d "$DOMAIN" --keep-until-expiring; then
+    LE=/etc/letsencrypt/live/$DOMAIN
+    sed -i "s#^TLS_ARGS=.*#TLS_ARGS=--certfile $LE/fullchain.pem --keyfile $LE/privkey.pem#" /etc/amnezia-dashboard.env
+    mkdir -p /etc/letsencrypt/renewal-hooks/deploy /etc/letsencrypt/renewal-hooks/pre /etc/letsencrypt/renewal-hooks/post
+    printf '#!/bin/sh\nsystemctl restart amnezia-dashboard\n' > /etc/letsencrypt/renewal-hooks/deploy/amnezia-dashboard.sh
+    chmod +x /etc/letsencrypt/renewal-hooks/deploy/amnezia-dashboard.sh
+    if [ "$PORT" = 80 ]; then   # standalone renewal needs port 80 free
+      printf '#!/bin/sh\nsystemctl stop amnezia-dashboard\n' > /etc/letsencrypt/renewal-hooks/pre/amnezia-dashboard.sh
+      printf '#!/bin/sh\nsystemctl start amnezia-dashboard\n' > /etc/letsencrypt/renewal-hooks/post/amnezia-dashboard.sh
+      chmod +x /etc/letsencrypt/renewal-hooks/pre/amnezia-dashboard.sh /etc/letsencrypt/renewal-hooks/post/amnezia-dashboard.sh
+    fi
+    PUBLIC_URL="https://$DOMAIN$([ "$PORT" = 443 ] || echo ":$PORT")"
+  else
+    echo "Could not get a certificate (is $DOMAIN pointing to this server and port 80 open?). Continuing with plain HTTP."
+  fi
+fi
 . /etc/amnezia-dashboard.env
 
 cat > /etc/systemd/system/amnezia-dashboard.service <<EOF
@@ -185,7 +223,7 @@ After=network-online.target
 WorkingDirectory=$DIR/app
 EnvironmentFile=/etc/amnezia-dashboard.env
 Environment=AD_DATA=$DIR/data
-ExecStart=$DIR/venv/bin/gunicorn -w 1 --threads 8 --timeout 120 -b 0.0.0.0:\${PORT} app:app
+ExecStart=$DIR/venv/bin/gunicorn -w 1 --threads 16 --timeout 120 -b 0.0.0.0:\${PORT} \$TLS_ARGS app:app
 Restart=always
 RestartSec=3
 
@@ -216,11 +254,19 @@ if command -v ufw >/dev/null && ufw status | grep -q active; then
 fi
 
 CREDS=""
-if [ "$UPDATE" = 0 ]; then CREDS="$(cd "$DIR/app" && AD_DATA="$DIR/data" "$DIR/venv/bin/python" manage.py init)"; fi
+if [ "$UPDATE" = 0 ]; then
+  if [ -n "$ADMIN_USER" ] || [ -n "$ADMIN_PASS" ]; then
+    CREDS="$(cd "$DIR/app" && AD_DATA="$DIR/data" "$DIR/venv/bin/python" manage.py passwd "${ADMIN_USER:-admin}" ${ADMIN_PASS:+"$ADMIN_PASS"})"
+  else
+    CREDS="$(cd "$DIR/app" && AD_DATA="$DIR/data" "$DIR/venv/bin/python" manage.py init)"
+  fi
+  [ -n "${PUBLIC_URL:-}" ] && (cd "$DIR/app" && AD_DATA="$DIR/data" "$DIR/venv/bin/python" manage.py set public_url "$PUBLIC_URL" >/dev/null)
+fi
 systemctl daemon-reload
 systemctl enable --now amnezia-dashboard
 systemctl restart amnezia-dashboard
-ok=0; for _ in $(seq 1 25); do sleep 1; if curl -fs -o /dev/null "http://127.0.0.1:$PORT/login"; then ok=1; break; fi; done
+SCHEME=http; grep -q '^TLS_ARGS=--certfile' /etc/amnezia-dashboard.env && SCHEME=https
+ok=0; for _ in $(seq 1 25); do sleep 1; if curl -kfs -o /dev/null "$SCHEME://127.0.0.1:$PORT/login"; then ok=1; break; fi; done
 if [ "$ok" = 0 ] && [ "$UPDATE" = 1 ]; then
   LAST="$(ls -1t "$DIR"/backups/app-*.tgz 2>/dev/null | head -n1 || true)"
   if [ -n "$LAST" ]; then echo "Health check failed, rolling back to $LAST"; rm -rf "$DIR/app"; tar -xzf "$LAST" -C "$DIR"; systemctl restart amnezia-dashboard; fi
@@ -228,7 +274,7 @@ fi
 IP="$(curl -4s --max-time 5 ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')"
 
 say "Done"
-echo "Panel:    http://$IP:$PORT"
+if [ -n "${PUBLIC_URL:-}" ]; then echo "Panel:    $PUBLIC_URL"; else echo "Panel:    $SCHEME://$IP:$PORT"; fi
 [ -n "$CREDS" ] && echo "$CREDS"
 echo "Manage:   amnezia-dashboard status|logs|passwd|update|backup|uninstall"
 echo "Next:     open the panel -> Interfaces -> New interface (or import an existing one)."

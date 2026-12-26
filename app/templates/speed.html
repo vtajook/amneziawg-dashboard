@@ -1,0 +1,20 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ t('fu_title') }}</h1>
+<div class="card"><p class="mut" style="margin-top:0">{{ t('fu_help') }}</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label><input type="checkbox" name="enabled" {{ 'checked' if st.enabled }}> {{ t('fu_enabled') }}</label>
+<div class="row" style="margin-top:10px"><div><label>{{ t('fu_mode') }}</label><select name="mode">
+<option value="monthly" {{ 'selected' if st.mode=='monthly' }}>{{ t('fu_monthly') }}</option>
+<option value="plan" {{ 'selected' if st.mode=='plan' }}>{{ t('fu_plan') }}</option></select></div></div>
+<div class="tw" style="margin-top:10px"><table><tr><th>#</th><th>{{ t('fu_after_gb') }}</th><th></th><th>{{ t('fu_speed') }}</th></tr>
+{% for r in rows %}<tr><td class="mut">{{ loop.index }}</td>
+<td><input name="gb{{ loop.index0 }}" value="{{ r.gb if r.gb != '' else '' }}" inputmode="decimal" class="ltr" placeholder="GB"></td><td>→</td>
+<td><input name="mbit{{ loop.index0 }}" value="{{ r.mbit if r.mbit != '' else '' }}" inputmode="decimal" class="ltr" placeholder="Mbit/s"></td></tr>{% endfor %}</table></div>
+<p><button class="btn">{{ t('save') }}</button></p></form></div>
+<div class="card"><h2><b data-live-stat="limited">{{ fu.limited|length }}</b> {{ t('fu_limited_now') }}</h2>
+{% if fu.err %}<div class="flash err">{{ fu.err }}</div>{% endif %}
+{% if fu.limited %}<div class="tw"><table><tr><th>{{ t('name') }}</th><th>{{ t('interface') }}</th><th>{{ t('fu_this_month') if st.mode=='monthly' else t('used') }} (GB)</th><th>{{ t('fu_total') }} (GB)</th><th>{{ t('fu_month') }}</th><th>{{ t('fu_mbit') }}</th></tr>
+{% for d in fu.limited %}<tr><td><a href="{{ url_for('peer_page', pid=d.id) }}">{{ d.name }}</a></td><td class="mut">{% if d.node %}{{ d.node }} / {% endif %}{{ d.iface }}</td>
+<td class="ltr">{{ d.counted_gb }}</td><td class="ltr">{{ d.total_gb }}</td><td class="ltr">{% if d.month_no %}{{ d.month_no }} / {{ d.months }}{% else %}{{ d.months }}{% endif %}</td><td class="ltr"><span class="bd quota">{{ d.rate }}</span></td></tr>{% endfor %}</table></div>
+{% else %}<p class="mut">{{ t('fu_none') }}</p>{% endif %}</div>
+{% endblock %}

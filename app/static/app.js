@@ -9,3 +9,26 @@ var o=b.textContent;b.textContent='✓';setTimeout(function(){b.textContent=o},1
 var s=e.target.closest('[data-selall]');if(s){document.querySelectorAll('input[name=ids]').forEach(function(x){x.checked=s.checked})}
 });
 })();
+/* live refresh: online state, usage, stats and traffic without reloading the page */
+(function(){
+function q(s,r){return (r||document).querySelectorAll(s)}
+function tick(){
+  if(document.hidden)return;
+  var rows=q('tr[data-pid]'),ids=[];rows.forEach(function(r){ids.push(r.getAttribute('data-pid'))});
+  var wantStats=q('[data-live-stat],[data-live-rate],[data-live-iface]').length>0;
+  if(!ids.length&&!wantStats)return;
+  fetch('/api/live?ids='+ids.join(',')+(wantStats?'&stats=1':''),{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null}).then(function(j){
+    if(!j)return;
+    rows.forEach(function(r){var d=j.peers[r.getAttribute('data-pid')];if(!d)return;
+      var e=r.querySelector('[data-f=dot]');if(e)e.classList.toggle('on',d.online);
+      e=r.querySelector('[data-f=state]');if(e){e.className='bd '+d.state;e.textContent=d.state_t}
+      e=r.querySelector('[data-f=used]');if(e)e.textContent=d.used;
+      e=r.querySelector('[data-f=seen]');if(e)e.textContent=d.seen;
+      e=r.querySelector('[data-f=limit]');if(e){e.hidden=!d.limit;e.textContent=d.limit?d.limit+' Mbit':''}});
+    if(j.stats)q('[data-live-stat]').forEach(function(e){var k=e.getAttribute('data-live-stat');if(k==='limited'){if(j.limited!=null)e.textContent=j.limited}else if(j.stats[k]!=null)e.textContent=j.stats[k]});
+    if(j.rates)q('[data-live-rate]').forEach(function(e){var k=e.getAttribute('data-live-rate').split('.');if(j.rates[k[0]])e.textContent=j.rates[k[0]][k[1]]});
+    if(j.ifaces)q('[data-live-iface]').forEach(function(e){var v=j.ifaces[e.getAttribute('data-live-iface')];if(v!=null)e.classList.toggle('on',v)});
+  }).catch(function(){});
+}
+document.addEventListener('DOMContentLoaded',function(){setInterval(tick,10000);document.addEventListener('visibilitychange',function(){if(!document.hidden)tick()})});
+})();

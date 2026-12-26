@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% block body %}
 <h1>{{ t('nodes') }}</h1>
 {% for n in rows %}<div class="card"><div class="top"><div><span class="dot {{ 'on' if n.info }}"></span><b>{{ n.name }}</b> <span class="mut ltr">{{ n.url }}</span>
-<div class="mut" style="font-size:12px">{% if n.info %}{{ n.info.hostname }} · {{ n.info.pub_ip }} · v{{ n.info.version }} · load {{ n.info.load|round(2) }}{% else %}{{ t('offline') }}: {{ n.err }}{% endif %} · {{ n.ifaces }} {{ t('interfaces') }}</div></div>
+<div class="mut" style="font-size:12px">{% if n.info %}{{ n.info.hostname }} · {{ n.info.pub_ip }} · v{{ n.info.version }} · load {{ n.info.load|round(2) }}{% else %}{{ t('offline') }}: {{ n.err }}{% endif %} · {{ n.ifaces }} {{ t('interfaces') }} · {{ n.online_peers }} {{ t('online_now') }}</div></div>
 <div><form method="post" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="toggle"><input type="hidden" name="id" value="{{ n.id }}"><button class="btn s g">{{ t('disable') if n.enabled else t('enable') }}</button></form>
 <form method="post" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="delete"><input type="hidden" name="id" value="{{ n.id }}"><button class="btn s d" data-confirm="{{ t('confirm') }}">{{ t('delete') }}</button></form></div></div></div>
 {% else %}<div class="card mut">{{ t('nodes_empty') }}</div>{% endfor %}

@@ -23,6 +23,7 @@ import nodes
 import health
 import totp
 import trafficctl
+import fairuse
 import backup as bk
 
 try:
@@ -193,8 +194,9 @@ def msg(text, cat="ok"):
 def peer_view(p, ifaces=None):
     t = core.now()
     p["state"] = core.peer_state(p, t)
-    p["used"] = p["used_rx"] + p["used_tx"]
+    p["used"] = core.used(p)
     p["online"] = bool(p["last_handshake"] and t - p["last_handshake"] < 180)
+    p["limit_mbit"] = fairuse.limited_ids().get(p["id"])
     p["days_left"] = int((p["expire_at"] - t) / 86400) if p["expire_at"] else None
     return p
 
@@ -344,8 +346,10 @@ def index():
     owner = None if g.user["role"] == "admin" else g.user["id"]
     ifs = db.all_ifaces()
     for i in ifs:
-        i["up"] = engine.is_up(i)
-    return render_template("index.html", st=core.stats(owner), ifaces=ifs, srv=core.server_info(), tr=core.traffic_summary() if g.user["role"] == "admin" else None)
+        i["up"] = core.iface_up(i)
+    adm = g.user["role"] == "admin"
+    return render_template("index.html", st=core.stats(owner), ifaces=ifs, srv=core.server_info(), tr=core.traffic_summary() if adm else None,
+                           rates=core.net_rates() if adm else None, fu_count=len(fairuse.status()["limited"]) if adm else 0)
 
 
 # ---------------------------------------------------------------- peers
@@ -819,12 +823,19 @@ def nodes_page():
             msg(str(e), "err")
         return redirect(url_for("nodes_page"))
     rows = db.q("SELECT * FROM nodes ORDER BY id")
-    for n in rows:
+
+    def _info(n):
         n["info"], n["err"] = None, ""
         try:
-            n["info"] = nodes.rpc(n, "info", timeout=4)
+            n["info"] = nodes.rpc(n, "info", timeout=5)
         except RuntimeError as e:
             n["err"] = str(e)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=8) as ex:   # all nodes at once, not one after another
+        list(ex.map(_info, rows))
+    for n in rows:
+        n["online_peers"] = db.q("SELECT COUNT(*) c FROM peers p JOIN interfaces i ON i.id=p.interface_id WHERE i.node_id=? AND p.last_handshake>?",
+                                 (n["id"], core.now() - 180), one=True)["c"]
         n["ifaces"] = db.q("SELECT COUNT(*) c FROM interfaces WHERE node_id=?", (n["id"],), one=True)["c"]
     return render_template("nodes.html", rows=rows)
 
@@ -871,7 +882,7 @@ def interfaces():
     if os.path.isdir(engine.CONF_DIR):
         importable = [f[:-5] for f in sorted(os.listdir(engine.CONF_DIR)) if f.endswith(".conf") and f[:-5] not in known]
     for i in ifs:
-        i["up"] = engine.is_up(i)
+        i["up"] = core.iface_up(i)
         i["peers"] = db.q("SELECT COUNT(*) c FROM peers WHERE interface_id=?", (i["id"],), one=True)["c"]
     out_if, ip = engine.detect_network()
     return render_template("interfaces.html", cfg_types=list(engine.CFG_TYPES), nodes=db.q("SELECT * FROM nodes WHERE enabled=1 ORDER BY id"), ifaces=ifs, importable=importable, defaults=dict(
@@ -913,14 +924,19 @@ def interface_page(iid):
                 msg(m or "stopped", "ok" if ok else "err")
             elif a == "delete_expired":
                 msg("deleted: %d" % core.delete_expired(iid))
+            elif a == "move":
+                where = core.move_interface(iid, int(f.get("node_id") or 0))
+                db.audit(g.user["username"], "iface-move", "%s -> %s" % (i["name"], where))
+                msg("moved to " + where)
             elif a == "delete":
                 core.delete_interface(iid)
                 return redirect(url_for("interfaces"))
         except Exception as e:
             msg(str(e), "err")
         return redirect(url_for("interface_page", iid=iid))
-    i["up"] = engine.is_up(i)
-    return render_template("interface.html", cfg_types=list(engine.CFG_TYPES), i=i, log=engine.journal(i), params=engine.params_lines(i["params"]))
+    i["up"] = core.iface_up(i, max_age=20)
+    return render_template("interface.html", cfg_types=list(engine.CFG_TYPES), i=i, log=engine.journal(i), params=engine.params_lines(i["params"]),
+                           nodes=db.q("SELECT * FROM nodes WHERE enabled=1 ORDER BY id"))
 
 
 # ---------------------------------------------------------------- plans / resellers / keys / settings
@@ -1021,7 +1037,7 @@ def settings():
                 msg(i18n.make_t(g.lang)("saved"))
         elif a == "general" and g.user["role"] == "admin":
             for k in ("panel_title", "public_url", "single_user", "su_ips", "su_window", "su_penalty", "default_lang",
-                      "auto_delete_days", "rate_limit", "test_days", "test_gb"):
+                      "auto_delete_days", "rate_limit", "test_days", "test_gb", "usage_mode"):
                 if k in f:
                     db.set_setting(k, f[k].strip())
             for k in ("trust_proxy", "hsts"):
@@ -1053,10 +1069,68 @@ def settings():
             return redirect(url_for("settings"))
     s = {k: db.get_setting(k, d) for k, d in (("rate_limit", "300"), ("trust_proxy", "0"), ("hsts", "0"), ("auto_delete_days", "0"),
                                               ("public_url", ""), ("single_user", "off"), ("su_ips", "3"), ("su_window", "600"),
-                                              ("su_penalty", "10,60,360"), ("test_days", "1"), ("test_gb", "1"), ("default_lang", "fa"))}
+                                              ("su_penalty", "10,60,360"), ("test_days", "1"), ("test_gb", "1"), ("default_lang", "fa"),
+                                              ("usage_mode", "download"))}
     pend = session.get("totp_pending")
     return render_template("settings.html", s=s, newkey=newkey, totp_on=bool(g.user["totp_secret"]), pend=pend,
                            pend_qr=qr_svg(totp.uri(pend, g.user["username"])) if pend else "", base=public_base())
+
+
+# ---------------------------------------------------------------- stepped speed limit
+@app.route("/speed-limit", methods=["GET", "POST"])
+@admin_required
+def speed_limit():
+    if request.method == "POST":
+        f = request.form
+        tiers = [{"gb": f.get("gb%d" % k, ""), "mbit": f.get("mbit%d" % k, "")} for k in range(6)
+                 if f.get("gb%d" % k, "").strip() or f.get("mbit%d" % k, "").strip()]
+        try:
+            st = fairuse.save(bool(f.get("enabled")), f.get("mode", "monthly"), [
+                {"gb": i18n.latin(x["gb"]), "mbit": i18n.latin(x["mbit"])} for x in tiers])
+            fairuse.tick(force=True)
+            db.audit(g.user["username"], "speed-limit", json.dumps(st))
+            msg(i18n.make_t(g.lang)("saved"))
+        except ValueError as e:
+            msg(str(e), "err")
+        return redirect(url_for("speed_limit"))
+    st = fairuse.settings()
+    rows = list(st["tiers"]) + [{"gb": "", "mbit": ""}] * (6 - len(st["tiers"]))
+    return render_template("speed.html", st=st, rows=rows, fu=fairuse.status())
+
+
+# ---------------------------------------------------------------- live data for pages (no full reload)
+@app.route("/api/live")
+@login_required
+def api_live():
+    t = core.now()
+    ids = [int(x) for x in request.args.get("ids", "").split(",") if x.isdigit()][:500]
+    out = {}
+    if ids:
+        sql = "SELECT * FROM peers WHERE id IN (%s)" % ",".join("?" * len(ids))
+        args = list(ids)
+        if g.user["role"] != "admin":
+            sql += " AND owner_id=?"
+            args.append(g.user["id"])
+        lim = fairuse.limited_ids()
+        for p in db.q(sql, args):
+            st = core.peer_state(p, t)
+            out[p["id"]] = {"online": bool(p["last_handshake"] and t - p["last_handshake"] < 180), "state": st,
+                            "state_t": i18n.make_t(g.lang)(st), "used": i18n.fmt_bytes(core.used(p)),
+                            "seen": i18n.fmt_date(p["last_handshake"], g.lang, True) if p["last_handshake"] else i18n.make_t(g.lang)("never"),
+                            "limit": lim.get(p["id"])}
+    res = {"peers": out, "ts": t}
+    if request.args.get("stats"):
+        owner = None if g.user["role"] == "admin" else g.user["id"]
+        st = core.stats(owner)
+        res["stats"] = {k: st.get(k, 0) for k in ("total", "online", "active", "expired", "quota")}
+        res["stats"]["traffic"] = i18n.fmt_bytes(st.get("traffic", 0))
+        if g.user["role"] == "admin":
+            r = core.net_rates()
+            fmt = lambda v: "%.1f Mbit/s" % (v / 1e6)
+            res["rates"] = {k: {"down": fmt(v[0]), "up": fmt(v[1])} for k, v in r.items()}
+            res["ifaces"] = {i["id"]: core.iface_up(i) for i in db.all_ifaces()}
+            res["limited"] = len(fairuse.status()["limited"])
+    return jsonify(res)
 
 
 @app.route("/peers/delete-expired", methods=["POST"])
@@ -1309,7 +1383,7 @@ def api_stats():
 @app.route("/api/v1/interfaces")
 @api_auth
 def api_ifaces():
-    return jsonify(ok=True, interfaces=[dict(id=i["id"], name=i["name"], port=i["listen_port"], node=(i["node"]["name"] if i.get("node") else "local"), endpoint=i["endpoint_host"], up=engine.is_up(i)) for i in allowed_ifaces(g.api_user)])
+    return jsonify(ok=True, interfaces=[dict(id=i["id"], name=i["name"], port=i["listen_port"], node=(i["node"]["name"] if i.get("node") else "local"), endpoint=i["endpoint_host"], up=core.iface_up(i)) for i in allowed_ifaces(g.api_user)])
 
 
 @app.route("/api/v1/plans")

@@ -134,7 +134,7 @@ def diagnose_peer(p):
         out.append(("warn", "last connection was %d min ago" % ((t - p["last_handshake"]) // 60)))
     if p.get("strikes"):
         out.append(("warn", "used from several devices, %d penalties so far" % p["strikes"]))
-    if p["quota_bytes"] and p["used_rx"] + p["used_tx"] > 0.9 * p["quota_bytes"]:
+    if p["quota_bytes"] and core.used(p) > 0.9 * p["quota_bytes"]:
         out.append(("warn", "volume is above 90%"))
     if not out:
         out.append(("ok", "no problem found"))

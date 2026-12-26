@@ -10,6 +10,7 @@ from collections import defaultdict, deque
 import backup
 import db
 import engine
+import fairuse
 import trafficctl
 
 GB = 1024 ** 3
@@ -21,6 +22,53 @@ def now():
     return int(time.time())
 
 
+# ---------------------------------------------------------------- usage counting
+_um = {"ts": 0, "mode": "download"}
+
+
+def usage_mode():
+    """'download' = only traffic sent to the user counts (default), 'total' = download + upload."""
+    if time.time() - _um["ts"] > 15:
+        m = db.get_setting("usage_mode", "download")
+        _um.update(ts=time.time(), mode=m if m in ("download", "total") else "download")
+    return _um["mode"]
+
+
+def used(p):
+    # server side: rx = received from the user (upload), tx = sent to the user (download)
+    return int(p["used_tx"] or 0) if usage_mode() == "download" else int(p["used_rx"] or 0) + int(p["used_tx"] or 0)
+
+
+# ---------------------------------------------------------------- live state (filled by the monitor, read by pages)
+_up = {}          # iface_id -> (is_up, ts)
+_rates = {}       # iface_id -> (down_bps, up_bps, ts)
+
+
+def iface_up(iface, max_age=60):
+    """Interface state from the monitor cache (no slow node call on every page)."""
+    v = _up.get(iface["id"])
+    if v and time.time() - v[1] < max_age:
+        return v[0]
+    up = engine.is_up(iface)
+    _up[iface["id"]] = (up, time.time())
+    return up
+
+
+def net_rates():
+    """Current user traffic in bit/s: local, nodes and total (download, upload)."""
+    t = time.time()
+    out = {"local": [0, 0], "nodes": [0, 0]}
+    for i in db.all_ifaces():
+        r = _rates.get(i["id"])
+        if not r or t - r[2] > 90:
+            continue
+        k = "nodes" if i.get("node_id") else "local"
+        out[k][0] += r[0]
+        out[k][1] += r[1]
+    out["total"] = [out["local"][0] + out["nodes"][0], out["local"][1] + out["nodes"][1]]
+    return out
+
+
 # ---------------------------------------------------------------- peer state
 _group_over = set()
 
@@ -28,8 +76,9 @@ _group_over = set()
 def refresh_groups():
     """Groups (multi-location subscriptions) share one volume; mark groups over quota."""
     global _group_over
-    rows = db.q("""SELECT s.id, s.quota_bytes q, COALESCE(SUM(p.used_rx+p.used_tx),0) u FROM subs s
-                   LEFT JOIN peers p ON p.sub_id=s.id GROUP BY s.id""")
+    col = "p.used_tx" if usage_mode() == "download" else "p.used_rx+p.used_tx"
+    rows = db.q("""SELECT s.id, s.quota_bytes q, COALESCE(SUM(%s),0) u FROM subs s
+                   LEFT JOIN peers p ON p.sub_id=s.id GROUP BY s.id""" % col)
     _group_over = {r["id"] for r in rows if r["q"] and r["u"] >= r["q"]}
 
 
@@ -43,7 +92,7 @@ def peer_state(p, t=None):
         return "flagged"
     if p["expire_at"] and t > p["expire_at"]:
         return "expired"
-    if p["quota_bytes"] and (p["used_rx"] + p["used_tx"]) >= p["quota_bytes"]:
+    if p["quota_bytes"] and used(p) >= p["quota_bytes"]:
         return "quota"
     return "active"
 
@@ -105,7 +154,7 @@ def renew_peer(pid, days=0, gb=None, reset_usage=True):
     if gb is not None:  # None = keep current volume, 0 = unlimited
         db.x("UPDATE peers SET quota_bytes=? WHERE id=?", (_quota(gb), pid))
     if reset_usage:
-        db.x("UPDATE peers SET used_rx=0, used_tx=0, flagged=0, blocked_until=0, strikes=0 WHERE id=?", (pid,))
+        db.x("UPDATE peers SET used_rx=0, used_tx=0, flagged=0, blocked_until=0, strikes=0, fu_anchor=?, fu_idx=0, fu_base=0 WHERE id=?", (t, pid))
     sync_iface(p["interface_id"])
 
 
@@ -225,6 +274,60 @@ def delete_interface(iid):
         pass
 
 
+def move_interface(iid, node_id):
+    """Move an interface (keys, obfuscation params, all users) to another server: a node, or 0 = this server.
+    The new copy is started first; the old one is stopped only after the new one is up."""
+    import nodes
+    iface = db.get_iface(iid)
+    if not iface:
+        raise ValueError("interface not found")
+    node_id = int(node_id or 0)
+    if node_id == int(iface.get("node_id") or 0):
+        raise ValueError("the interface is already there")
+    node = db.q("SELECT * FROM nodes WHERE id=?", (node_id,), one=True) if node_id else None
+    if node_id and not node:
+        raise ValueError("node not found")
+    if node:
+        info = nodes.rpc(node, "info", timeout=10)
+        out_if, ip = info["out_iface"], info["pub_ip"]
+    else:
+        out_if, ip = engine.detect_network()
+    for other in db.all_ifaces():
+        if other["id"] != iid and int(other.get("node_id") or 0) == node_id and (
+                other["name"] == iface["name"] or other["listen_port"] == iface["listen_port"]):
+            raise ValueError("%s already uses this name or port there" % other["name"])
+    old = dict(iface)
+    new = dict(iface, node_id=node_id, node=node, out_iface=out_if, pub_ip=ip)
+    if not iface.get("endpoint_host") or iface.get("endpoint_host") == iface.get("pub_ip"):
+        new["endpoint_host"] = iface.get("endpoint_host") or ip   # keep the old endpoint: users' configs stay the same
+    t = now()
+    peers = [p for p in db.q("SELECT * FROM peers WHERE interface_id=? ORDER BY id", (iid,)) if peer_state(p, t) == "active"]
+    try:
+        engine.write_conf(new, peers)
+    except RuntimeError as e:
+        raise ValueError("could not write the config there: %s" % e)
+    ok, m = engine.up(new)
+    if not ok or not engine.is_up(new):
+        engine.down(new)
+        raise ValueError("could not start it there: %s" % (m or "not running"))
+    db.x("UPDATE interfaces SET node_id=?, out_iface=?, pub_ip=? WHERE id=?", (node_id, out_if, ip, iid))
+    db.x("UPDATE peers SET last_rx=0, last_tx=0 WHERE interface_id=?", (iid,))   # new server counters start at 0
+    engine.down(old)
+    try:
+        if old.get("node"):
+            nodes.rpc(old["node"], "delete_conf", name=old["name"])
+            nodes.rpc(old["node"], "ratelimit", name=old["name"], limits={})
+        else:
+            os.replace(engine.conf_path(old["name"]), engine.conf_path(old["name"]) + ".moved-%d" % t)
+    except (RuntimeError, OSError):
+        pass
+    _up.pop(iid, None)
+    _rates.pop(iid, None)
+    _last_tick.pop(iid, None)
+    fairuse._state["applied"].pop((int(old.get("node_id") or 0), old["name"]), None)
+    return node["name"] if node else "local"
+
+
 # ---------------------------------------------------------------- monitor
 def monitor_tick():
     t = now()
@@ -239,10 +342,16 @@ def monitor_tick():
             print("monitor %s: %s" % (iface["name"], e), flush=True)
 
 
+_last_tick = {}
+
+
 def _tick_iface(iface, t, mode, su_ips, su_window):
     if not iface["enabled"]:
+        _up[iface["id"]] = (False, time.time())
         return
-    if not engine.is_up(iface):
+    up = engine.is_up(iface)
+    _up[iface["id"]] = (up, time.time())
+    if not up:
         if not engine.DRY or iface.get("node"):
             engine.write_conf(iface, [p for p in db.q("SELECT * FROM peers WHERE interface_id=?", (iface["id"],)) if peer_state(p, t) == "active"])
             engine.up(iface)
@@ -286,6 +395,11 @@ def _tick_iface(iface, t, mode, su_ips, su_window):
         upd.append((p["used_rx"], p["used_tx"], p["last_rx"], p["last_tx"], p["last_handshake"],
                     p["last_endpoint"], p["expire_at"], p["start_on_connect"], p["flagged"], p["blocked_until"], p["strikes"], p["id"]))
     db.xmany("UPDATE peers SET used_rx=?,used_tx=?,last_rx=?,last_tx=?,last_handshake=?,last_endpoint=?,expire_at=?,start_on_connect=?,flagged=?,blocked_until=?,strikes=? WHERE id=?", upd)
+    prev = _last_tick.get(iface["id"])
+    _last_tick[iface["id"]] = time.time()
+    if prev and time.time() - prev > 1:
+        el = time.time() - prev
+        _rates[iface["id"]] = (int(tot_tx * 8 / el), int(tot_rx * 8 / el), time.time())
     if tot_rx or tot_tx:
         day = time.strftime("%Y-%m-%d")
         db.x("INSERT INTO traffic_daily(day,iface_id,rx,tx) VALUES(?,?,?,?) ON CONFLICT(day,iface_id) DO UPDATE SET rx=rx+excluded.rx, tx=tx+excluded.tx",
@@ -343,6 +457,7 @@ def _loop():
             monitor_tick()
             backup.scheduled_tick()
             trafficctl.tick()
+            fairuse.tick()
             _alerts()
             if time.time() - last_clean > 3600:
                 last_clean = time.time()
@@ -367,7 +482,7 @@ def stats(owner_id=None):
     st = defaultdict(int)
     for p in peers:
         st[peer_state(p, t)] += 1
-        st["traffic"] += p["used_rx"] + p["used_tx"]
+        st["traffic"] += used(p)
         if p["last_handshake"] and t - p["last_handshake"] < 180:
             st["online"] += 1
     st["total"] = len(peers)
@@ -468,7 +583,9 @@ def delete_group(sid):
 def group_view(s):
     ms = group_members(s["id"])
     t = now()
-    s["used"] = sum(p["used_rx"] + p["used_tx"] for p in ms)
+    for p in ms:
+        p["used"] = used(p)
+    s["used"] = sum(p["used"] for p in ms)
     s["members"] = ms
     s["days_left"] = int((s["expire_at"] - t) / 86400) if s["expire_at"] else None
     if not s["enabled"]:

@@ -20,5 +20,9 @@
 <div class="card"><h2>{{ t('regen_params') }}</h2><div class="mut" style="margin-bottom:8px">{{ t('params_warn') }}</div>
 <pre class="conf">{{ params|join('\n') }}</pre>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="regen"><div class="row" style="align-items:end"><div><label>{{ t('profile') }}</label><select name="profile"><option value="v31" {{ 'selected' if i.profile=='v31' }}>{{ t('v_v31') }}</option><option value="classic" {{ 'selected' if i.profile=='classic' }}>{{ t('v_classic') }}</option></select></div><div><button class="btn d" data-confirm="{{ t('params_warn') }}">{{ t('new_params') }}</button></div></div></form></div>
+{% if nodes or i.node %}<div class="card"><h2>{{ t('move_iface') }}</h2><div class="mut" style="margin-bottom:8px">{{ t('move_hint') }}</div>
+<form method="post" class="row" style="align-items:end"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="move">
+<div><label>{{ t('move_to') }}</label><select name="node_id">{% if i.node %}<option value="0">{{ t('local_server') }}</option>{% endif %}{% for n in nodes %}{% if not i.node or n.id != i.node.id %}<option value="{{ n.id }}">{{ n.name }}</option>{% endif %}{% endfor %}</select></div>
+<div><button class="btn o" data-confirm="{{ t('confirm') }}">{{ t('move_iface') }}</button></div></form></div>{% endif %}
 {% if log %}<div class="card"><h2>{{ t('log') }}</h2><pre class="conf">{{ log }}</pre></div>{% endif %}
 {% endblock %}

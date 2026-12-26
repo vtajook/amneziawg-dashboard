@@ -20,7 +20,7 @@ PORT = int(os.environ.get("AGENT_PORT", "8787"))
 CONF_DIR = os.environ.get("AWG_CONF_DIR", "/etc/amnezia/amneziawg")
 DRY = os.environ.get("AWG_DRY_RUN") == "1"
 NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,15}$")
-VERSION = "2"
+VERSION = "3"
 
 
 def run(cmd, timeout=60):
@@ -161,7 +161,46 @@ def op_health(a):
     return out
 
 
-OPS = {"info": op_info, "write_conf": op_write_conf, "is_up": op_is_up, "up": _svc("up"), "down": _svc("down"),
+def _police(rate):
+    rate = float(rate)
+    burst_kb = max(64, int(rate * 1000 / 8 * 0.15))
+    return "action police rate %dkbit burst %dk mtu 64k drop" % (int(round(rate * 1000)), burst_kb)
+
+
+def op_ratelimit(a):
+    """Stepped fair-use limit: {name, limits: {ip: mbit}} (empty = remove all)."""
+    import ipaddress
+    n = name_of(a)
+    limits = a.get("limits") or {}
+    if DRY:
+        return {"limited": len(limits)}
+    subprocess.run(["tc", "qdisc", "del", "dev", n, "clsact"], capture_output=True, timeout=15)
+    if not limits:
+        return {"limited": 0}
+    L = ["qdisc add dev %s clsact" % n,
+         "filter add dev %s egress prio 10 handle 1: protocol ip u32 divisor 256" % n,
+         "filter add dev %s egress prio 10 protocol ip u32 ht 800:: match ip dst 0.0.0.0/0 hashkey mask 0x000000ff at 16 link 1:" % n,
+         "filter add dev %s ingress prio 10 handle 1: protocol ip u32 divisor 256" % n,
+         "filter add dev %s ingress prio 10 protocol ip u32 ht 800:: match ip src 0.0.0.0/0 hashkey mask 0x000000ff at 12 link 1:" % n]
+    for raw, rate in list(limits.items())[:20000]:
+        try:
+            ip = ipaddress.ip_address(str(raw).split("/")[0])
+            r = max(0.5, min(10000.0, float(rate)))
+        except (ValueError, TypeError):
+            continue
+        if ip.version != 4:
+            continue
+        b = format(int(ip) & 0xff, "x")
+        L.append("filter add dev %s egress prio 10 protocol ip u32 ht 1:%s: match ip dst %s/32 %s" % (n, b, ip, _police(r)))
+        L.append("filter add dev %s ingress prio 10 protocol ip u32 ht 1:%s: match ip src %s/32 %s" % (n, b, ip, _police(r)))
+    r = subprocess.run(["tc", "-force", "-batch", "-"], input="\n".join(L) + "\n", capture_output=True, text=True, timeout=120)
+    err = (r.stderr or "").strip()
+    if r.returncode != 0 or err:
+        raise RuntimeError(err[:300] or "tc failed")
+    return {"limited": len(limits)}
+
+
+OPS = {"ratelimit": op_ratelimit, "info": op_info, "write_conf": op_write_conf, "is_up": op_is_up, "up": _svc("up"), "down": _svc("down"),
        "restart": _svc("restart"), "syncconf": op_syncconf, "dump": op_dump, "journal": op_journal,
        "delete_conf": op_delete_conf, "block_apply": op_block_apply, "fix": op_fix, "health": op_health}
 

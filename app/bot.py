@@ -38,7 +38,7 @@ def _line(p):
     st = core.peer_state(pv)
     left = ("%dd" % int((p["expire_at"] - core.now()) / 86400)) if p["expire_at"] else "inf"
     q = ("/%.1fGB" % (p["quota_bytes"] / 1024 ** 3)) if p["quota_bytes"] else ""
-    return "%s [%s] %.2fGB%s %s" % (p["name"], st, (p["used_rx"] + p["used_tx"]) / 1024 ** 3, q, left)
+    return "%s [%s] %.2fGB%s %s" % (p["name"], st, core.used(p) / 1024 ** 3, q, left)
 
 
 def handle(text):

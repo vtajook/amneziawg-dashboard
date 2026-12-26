@@ -239,7 +239,37 @@ health=Health center
 fix=Fix
 fix_all=Fix all safe issues
 diagnose=Diagnose
-tg_bot=Enable Telegram management bot (commands from the chat id above)"""
+tg_bot=Enable Telegram management bot (commands from the chat id above)
+speed_limit=Speed limit
+fu_title=Stepped fair-use speed limit
+fu_help=The more a user downloads, the lower the speed. Each step: after this usage (GB) → this speed (Mbit/s). Up to 6 steps, decimals allowed (min 0.5). Checked every minute on this server and on nodes.
+fu_enabled=Enabled (applies to all users)
+fu_mode=How it counts
+fu_monthly=Per month: resets every 30 days from the start of the account (recommended)
+fu_plan=Whole plan: steps × months (a 3-month account gets 3× each step)
+fu_after_gb=After (GB)
+fu_speed=Speed (Mbit/s)
+fu_limited_now=users limited right now
+fu_this_month=This month
+fu_total=Total
+fu_month=Month
+fu_none=Nobody is limited right now.
+fu_mbit=Mbit/s
+usage_mode=What counts as usage
+usage_download=Download only (recommended)
+usage_total=Download + upload
+net_now=Live traffic
+net_local=This server
+net_nodes=Nodes
+net_total=Total
+down=Download
+up=Upload
+move_iface=Move interface
+move_hint=Moves this interface with all its users, keys and settings to another server. Users keep their configs; point the endpoint (domain or relay) to the new server.
+move_to=Move to
+local_server=This server (main)
+limited=limited
+online_now=online now"""
 
 _FA = """dashboard=داشبورد
 peers=اکانت‌ها
@@ -480,7 +510,37 @@ health=مرکز عیب‌یابی
 fix=رفع
 fix_all=رفع همه موارد امن
 diagnose=عیب‌یابی
-tg_bot=فعال‌سازی ربات مدیریتی تلگرام (دستورها از چت بالا)"""
+tg_bot=فعال‌سازی ربات مدیریتی تلگرام (دستورها از چت بالا)
+speed_limit=محدودیت سرعت
+fu_title=محدودیت سرعت پله‌ای (مصرف منصفانه)
+fu_help=هرچه کاربر بیشتر دانلود کند سرعتش کمتر می‌شود. هر پله: بعد از این مصرف (گیگ) ← این سرعت (مگابیت). تا ۶ پله، عدد اعشاری مجاز (حداقل ۰.۵). هر دقیقه روی این سرور و نودها اعمال می‌شود.
+fu_enabled=فعال (برای همه کاربران)
+fu_mode=نحوه حساب
+fu_monthly=ماهانه: هر ۳۰ روز از شروع اکانت از صفر (پیشنهادی)
+fu_plan=کل پلن: پله × تعداد ماه (اکانت ۳ ماهه هر پله ۳ برابر)
+fu_after_gb=بعد از (گیگ)
+fu_speed=سرعت (مگابیت)
+fu_limited_now=کاربر همین الان محدود شده‌اند
+fu_this_month=این ماه
+fu_total=کل
+fu_month=ماه
+fu_none=الان کسی محدود نیست.
+fu_mbit=مگابیت
+usage_mode=چه چیزی مصرف حساب شود
+usage_download=فقط دانلود (پیشنهادی)
+usage_total=دانلود + آپلود
+net_now=ترافیک لحظه‌ای
+net_local=این سرور
+net_nodes=نودها
+net_total=کل
+down=دانلود
+up=آپلود
+move_iface=انتقال اینترفیس
+move_hint=این اینترفیس را با همه کاربران، کلیدها و تنظیمات به سرور دیگر می‌برد. کانفیگ کاربران عوض نمی‌شود؛ اندپوینت (دامنه یا رله) را به سرور جدید بفرستید.
+move_to=انتقال به
+local_server=این سرور (اصلی)
+limited=محدود
+online_now=آنلاین الان"""
 
 
 def _parse(s):
@@ -523,6 +583,14 @@ def fmt_date(ts, lang, with_time=False):
     else:
         s = d.strftime("%Y-%m-%d")
     return s + (d.strftime(" %H:%M") if with_time else "")
+
+
+def latin(v):
+    """Persian/Arabic digits and decimal sign to latin (for number inputs typed on a phone)."""
+    v = str(v or "").strip()
+    for i, (a, b) in enumerate(zip("۰۱۲۳۴۵۶۷۸۹", "٠١٢٣٤٥٦٧٨٩")):
+        v = v.replace(a, str(i)).replace(b, str(i))
+    return v.replace("٫", ".").replace("/", ".") if v.count("/") == 1 and v.replace("/", "").isdigit() else v.replace("٫", ".")
 
 
 def fmt_bytes(n):
