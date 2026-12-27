@@ -196,6 +196,24 @@ CONF
   rm -f /tmp/awgselftest.conf
   [ "$ok" = 1 ]
 }
+# Secure Boot: the kernel only loads modules signed by a key enrolled in the machine (MOK).
+# We make one key here (DKMS signs the module with it); enrolling it needs one confirmation on the console at boot.
+MOKDIR=/var/lib/shim-signed/mok
+sb_on() { mokutil --sb-state 2>/dev/null | grep -qi "SecureBoot enabled"; }
+mok_key() {
+  [ -f "$MOKDIR/MOK.der" ] && [ -f "$MOKDIR/MOK.priv" ] && return 0
+  mkdir -p "$MOKDIR"
+  openssl req -new -x509 -newkey rsa:2048 -nodes -days 36500 -outform DER -subj "/CN=Amnezia Dashboard module signing/" \
+    -addext "extendedKeyUsage=codeSigning" -keyout "$MOKDIR/MOK.priv" -out "$MOKDIR/MOK.der" >/dev/null 2>&1
+  chmod 600 "$MOKDIR/MOK.priv"
+}
+mok_enrolled() { mokutil --test-key "$MOKDIR/MOK.der" 2>&1 | grep -qi "already enrolled"; }
+sign_kmod() {   # DKMS on Ubuntu signs by itself; this covers builds without DKMS
+  local f sf; f="$(modinfo -n amneziawg 2>/dev/null)"; sf="/usr/src/linux-headers-$(uname -r)/scripts/sign-file"
+  [ -n "$f" ] && [ "${f##*.}" = ko ] && [ -x "$sf" ] && "$sf" sha512 "$MOKDIR/MOK.priv" "$MOKDIR/MOK.der" "$f" 2>>/tmp/awg-kmod.log || true
+}
+if sb_on; then apt-get install -y mokutil >/dev/null 2>&1 || true; mok_key || true; fi
+
 if [ "${AD_ENGINE:-auto}" != userspace ] && { [ "$REBUILD" = 1 ] || ! modinfo amneziawg >/dev/null 2>&1; }; then
   say "Building the AmneziaWG kernel module (fast engine)"
   rm -f /etc/modprobe.d/amneziawg-off.conf
@@ -211,6 +229,7 @@ if [ "${AD_ENGINE:-auto}" != userspace ] && { [ "$REBUILD" = 1 ] || ! modinfo am
     else
       { make -C "$KM" && make -C "$KM" install; } >/tmp/awg-kmod.log 2>&1 || true
     fi
+    sb_on && sign_kmod
     depmod -a 2>/dev/null || true
   fi
 fi
@@ -221,6 +240,16 @@ if [ "${AD_ENGINE:-auto}" != userspace ] && modinfo amneziawg >/dev/null 2>&1; t
     echo amneziawg > /etc/modules-load.d/amneziawg.conf
   else
     echo "Kernel module not usable here, using amneziawg-go (userspace). Why: $(grep '^selftest:' /tmp/awg-kmod.log | tail -1 | cut -d: -f2-)"
+    if sb_on && [ -f "$MOKDIR/MOK.der" ] && ! mok_enrolled; then
+      MOKPW=12345678
+      printf '%s\n%s\n' "$MOKPW" "$MOKPW" | mokutil --import "$MOKDIR/MOK.der" >/dev/null 2>&1 || true
+      echo
+      echo "  Secure Boot is on: the module's signing key is queued for enrolment (one time only)."
+      echo "  1) reboot, and open the server's VNC console"
+      echo "  2) blue screen: Enroll MOK -> Continue -> Yes -> password $MOKPW -> Reboot"
+      echo "     (if nobody presses a key within 10 s it just boots normally; nothing breaks)"
+      echo "  3) run this installer again and choose 6"
+    fi
     rmmod amneziawg 2>/dev/null || true
     echo "blacklist amneziawg" > /etc/modprobe.d/amneziawg-off.conf
     rm -f /etc/modules-load.d/amneziawg.conf
