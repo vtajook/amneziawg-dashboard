@@ -5,6 +5,8 @@
 #   ... install.sh --node                                                          (node, prints address/token/fingerprint)
 #   ... install.sh --update | --node --update | --tune | --rebuild-engine
 set -euo pipefail
+# never stop silently: say which step failed
+trap 'rc=$?; echo; echo "!! install stopped (exit $rc) at line $LINENO: $BASH_COMMAND" >&2; [ -f /tmp/awg-build.log ] && { echo "--- last build output:"; tail -25 /tmp/awg-build.log; } >&2' ERR
 
 REPO="${AD_REPO:-https://github.com/vtajook/amneziawg-dashboard.git}"
 DIR=/opt/amnezia-dashboard
@@ -75,22 +77,34 @@ if [ "$REBUILD" = 1 ] || ! command -v amneziawg-go >/dev/null; then
   fi
   if [ "$GOOK" = 0 ]; then
     case "$(uname -m)" in x86_64) GA=amd64 ;; aarch64) GA=arm64 ;; *) echo "unsupported arch"; exit 1 ;; esac
-    GOV="$(curl -fsSL --max-time 15 'https://go.dev/VERSION?m=text' 2>/dev/null | head -1)"; case "$GOV" in go1.*) ;; *) GOV=go1.24.4 ;; esac
-    wget -qO /tmp/go.tgz "https://go.dev/dl/$GOV.linux-$GA.tar.gz"
-    rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz
+    GOV="$( (curl -fsSL --max-time 15 'https://go.dev/VERSION?m=text' || true) 2>/dev/null | head -1)"; case "$GOV" in go1.*) ;; *) GOV=go1.24.4 ;; esac
+    GOT=0
+    for U in "https://go.dev/dl/$GOV.linux-$GA.tar.gz" "https://dl.google.com/go/$GOV.linux-$GA.tar.gz" "https://golang.google.cn/dl/$GOV.linux-$GA.tar.gz"; do
+      echo "  downloading $U"
+      if curl -fL --retry 3 --connect-timeout 20 --max-time 600 -o /tmp/go.tgz "$U" && tar -tzf /tmp/go.tgz >/dev/null 2>&1; then GOT=1; break; fi
+    done
+    if [ "$GOT" = 0 ]; then
+      echo "  could not download Go, trying the Ubuntu package"
+      apt-get install -y golang-go >/dev/null 2>&1 || true
+      command -v go >/dev/null || { echo "!! Go is needed to build the engine and could not be installed (no access to go.dev / dl.google.com)"; exit 1; }
+    else
+      rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz
+    fi
   fi
-  export PATH="$PATH:/usr/local/go/bin" GOTOOLCHAIN=auto
+  export PATH="/usr/local/go/bin:$PATH" GOTOOLCHAIN=auto GOPROXY="https://proxy.golang.org,https://goproxy.io,direct"
+  echo "  $(go version)"
   rm -rf /usr/local/src/amneziawg-go
   git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-go /usr/local/src/amneziawg-go
-  make -C /usr/local/src/amneziawg-go
+  echo "  compiling (1-3 minutes)..."
+  make -C /usr/local/src/amneziawg-go >/tmp/awg-build.log 2>&1
   install -m 755 /usr/local/src/amneziawg-go/amneziawg-go /usr/local/bin/amneziawg-go
 fi
 if [ "$REBUILD" = 1 ] || ! command -v awg >/dev/null || ! command -v awg-quick >/dev/null; then
   say "Building amneziawg-tools (awg, awg-quick)"
   rm -rf /usr/local/src/amneziawg-tools
   git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-tools /usr/local/src/amneziawg-tools
-  make -C /usr/local/src/amneziawg-tools/src
-  make -C /usr/local/src/amneziawg-tools/src install WITH_WGQUICK=yes WITH_SYSTEMDUNITS=no
+  make -C /usr/local/src/amneziawg-tools/src >/tmp/awg-build.log 2>&1
+  make -C /usr/local/src/amneziawg-tools/src install WITH_WGQUICK=yes WITH_SYSTEMDUNITS=no >>/tmp/awg-build.log 2>&1
 fi
 AWGQ="$(command -v awg-quick)"; AWG="$(command -v awg)"
 
@@ -276,8 +290,21 @@ python3 -m venv "$DIR/venv"
 [ -f /etc/amnezia-dashboard.env ] || echo "PORT=$PORT" > /etc/amnezia-dashboard.env
 [ "$UPDATE" = 1 ] || sed -i "s/^PORT=.*/PORT=$PORT/" /etc/amnezia-dashboard.env
 grep -q '^TLS_ARGS=' /etc/amnezia-dashboard.env || echo 'TLS_ARGS=' >> /etc/amnezia-dashboard.env
+port_user() { ss -ltnpH "sport = :$1" 2>/dev/null | grep -v gunicorn | sed -n 's/.*users:((\("[^"]*"\).*/\1/p' | head -1; }
+if [ "$UPDATE" = 0 ]; then
+  U="$(port_user "$PORT")"
+  if [ -n "$U" ]; then
+    echo "!! TCP port $PORT is already used by $U. Run the installer again and choose another panel port (e.g. 8443)."
+    exit 1
+  fi
+fi
 if [ -n "$DOMAIN" ] && [ "$UPDATE" = 0 ]; then
   say "HTTPS certificate for $DOMAIN"
+  U="$(port_user 80)"
+  if [ -n "$U" ]; then
+    echo "!! Port 80 is used by $U; Let's Encrypt needs it free for a moment. Stop it, or install without a domain."
+    exit 1
+  fi
   apt-get install -y certbot >/dev/null
   systemctl stop amnezia-dashboard 2>/dev/null || true
   if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null || true; fi
