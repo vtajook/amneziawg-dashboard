@@ -234,6 +234,15 @@ def _rules(iface, op):
         "iptables -t mangle -%s FORWARD -i %%i -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu" % op,
         "iptables -t mangle -%s FORWARD -o %%i -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu" % op,
     ]
+    # Endpoint on a second IP of this server (e.g. main IP filtered, clients use .208): DNAT it to the main IP.
+    # conntrack then sends every reply back FROM the IP the client used; without this the reply leaves
+    # from the main IP and the app stays on "connecting" (rx 0).
+    eh = (iface.get("endpoint_host") or "").strip()
+    if (iface.get("pub_ip") and re.fullmatch(r"\d+\.\d+\.\d+\.\d+", eh) and eh != iface["pub_ip"]):
+        cmds.append("iptables -t nat -%s PREROUTING -d %s -p udp --dport %s -j DNAT --to-destination %s:%s"
+                    % ("I" if op == "A" else op, eh, iface.get("endpoint_port") or iface["listen_port"], iface["pub_ip"], iface["listen_port"]))
+        if op == "A":   # old un-NATed UDP flows would keep bypassing the rule until they time out
+            cmds.append("conntrack -D -p udp -d %s 2>/dev/null || true" % eh)
     for pt in [x.strip() for x in (iface.get("extra_ports") or "").split(",") if x.strip().isdigit()]:
         if iface.get("pub_ip"):
             cmds.append("iptables -t nat -%s PREROUTING -d %s -p udp --dport %s -j DNAT --to-destination %s:%s"
