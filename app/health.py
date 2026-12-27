@@ -140,6 +140,56 @@ def diagnose_peer(p):
         out.append(("warn", "used from several devices, %d penalties so far" % p["strikes"]))
     if p["quota_bytes"] and core.used(p) > 0.9 * p["quota_bytes"]:
         out.append(("warn", "volume is above 90%"))
-    if not out:
+    if not iface.get("node") and not engine.DRY:
+        out += _server_checks(iface, p)
+    if not any(s != "ok" for s, _ in out):
         out.append(("ok", "no problem found"))
+    return out
+
+
+def _sh(cmd, timeout=15):
+    try:
+        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+        return (r.stdout or "") + (r.stderr or "")
+    except Exception as e:
+        return str(e)
+
+
+def _server_checks(iface, p):
+    """Checks on this server that explain 'connecting forever' / 'connected but nothing loads'."""
+    out = []
+    host = (iface["endpoint_host"] or "").strip()
+    addrs = _sh("ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1")
+    if host and host.replace(".", "").isdigit():
+        if host in addrs.split():
+            out.append(("ok", "endpoint IP %s is configured on this server" % host))
+        else:
+            out.append(("fail", "endpoint IP %s is NOT configured on this server (it has: %s). "
+                                "Add it to the server network (netplan) or use one of these IPs" % (host, " ".join(addrs.split()))))
+    port = int(iface["listen_port"])
+    if (":%d " % port) in _sh("ss -lunH"):
+        out.append(("ok", "UDP %d is listening" % port))
+    else:
+        out.append(("fail", "nothing listens on UDP %d (interface not running?)" % port))
+    if _sh("sysctl -n net.ipv4.ip_forward").strip() != "1":
+        out.append(("fail", "ip_forward is off, run: sysctl -w net.ipv4.ip_forward=1"))
+    if "MASQUERADE" not in _sh("iptables -t nat -S POSTROUTING"):
+        out.append(("fail", "no NAT (MASQUERADE) rule, restart the interface"))
+    # live probe: does anything arrive on the port, and from where?
+    if shutil.which("tcpdump"):
+        cap = _sh("timeout 8 tcpdump -ni any -c 20 udp port %d 2>/dev/null" % port, timeout=12)
+        srcs = sorted({ln.split(" > ")[0].split()[-1].rsplit(".", 1)[0] for ln in cap.splitlines() if " > " in ln and " IP " in ln})
+        lines = len([ln for ln in cap.splitlines() if " IP " in ln])
+        if lines:
+            out.append(("ok", "packets arriving on UDP %d in 8 s: %d (from %s)" % (port, lines, ", ".join(srcs[:6]))))
+        else:
+            out.append(("fail", "no packet reached UDP %d in 8 s. Turn the app on and run this again; if still none, "
+                                "the ISP or the datacenter blocks this IP/port" % port))
+    dump = _sh("awg show %s" % iface["name"])
+    seg = dump.split("peer: " + p["public_key"])
+    if len(seg) > 1:
+        info = seg[1].split("peer: ")[0].strip()
+        out.append(("ok" if "latest handshake" in info else "warn", "server view of this account: " + " | ".join(x.strip() for x in info.splitlines() if x.strip())))
+    rt = _sh("ip route get 1.1.1.1").split("\n")[0]
+    out.append(("ok", "route: " + rt.strip()))
     return out
