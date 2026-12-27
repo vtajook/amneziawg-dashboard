@@ -18,7 +18,7 @@
 <div><label>{{ t('mtu') }}</label><input name="mtu" type="number" value="1380"></div>
 <div><label>{{ t('out_iface') }}</label><input name="out_iface" value="{{ defaults.out_iface }}" class="ltr"></div>
 <div><label>{{ t('pub_ip') }}</label><input name="pub_ip" value="{{ defaults.pub_ip }}" class="ltr"></div>
-<div><label>{{ t('extra_ports') }}</label><input name="extra_ports" value="53,3478" class="ltr"></div></div>
+<div><label>{{ t('extra_ports') }}</label><input name="extra_ports" value="" class="ltr"></div></div>
 <div class="mut" style="font-size:12px">{{ t('extra_ports_hint') }}</div></details>
 <p><button class="btn">{{ t('create') }}</button></p></form></details>
 {% if importable %}<div class="card"><h2>{{ t('import_existing') }}</h2>{% for n in importable %}<form method="post" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="a" value="import"><input type="hidden" name="name" value="{{ n }}"><button class="btn g s" data-confirm="{{ t('confirm') }}">{{ n }}</button></form> {% endfor %}</div>{% endif %}

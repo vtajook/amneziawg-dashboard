@@ -158,9 +158,9 @@ def dns_signature(domain="google.com"):
 # Config types shown to users: simple names, signature is client-side only.
 CFG_TYPES = {
     "standard": {"sig": "", "port": None},
-    "dns": {"sig": None, "port": 53},
-    "quic": {"sig": "<b 0xc00000000108><r 8><b 0x00><b 0x00><r 1170>", "port": 443},
-    "stun": {"sig": "<b 0x000100002112a442><r 12>", "port": 3478},
+    "dns": {"sig": None, "port": None},
+    "quic": {"sig": "<b 0xc00000000108><r 8><b 0x00><b 0x00><r 1170>", "port": None},
+    "stun": {"sig": "<b 0x000100002112a442><r 12>", "port": None},
 }
 
 
@@ -263,9 +263,7 @@ def endpoint_for(iface, peer):
     ov = (peer.get("endpoint_override") or "").strip()
     host = iface["endpoint_host"] or iface["pub_ip"] or "SERVER_IP"
     port = iface["endpoint_port"] or iface["listen_port"]
-    want = CFG_TYPES[cfg_type_of(iface, peer)]["port"]
-    if iface["profile"] == "v31" and want and want in allowed_ports(iface):
-        port = want
+    # the config type only changes the disguise (I1); the port is always the one set on the interface
     if ov:
         if ov.startswith(":"):
             port = ov[1:]
