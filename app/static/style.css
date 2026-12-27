@@ -116,3 +116,11 @@ h1{font-size:20px}
 [hidden]{display:none!important}
 td a{white-space:nowrap}
 .ico{width:16px;height:16px;vertical-align:-3px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* compact account page */
+.pv{display:flex;flex-direction:column;gap:12px}
+.pv-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.pv-exp{font-size:14px}.pv-use b{font-size:22px;font-weight:800;font-variant-numeric:tabular-nums}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:13.5px}.kv span{color:var(--mut)}.kv b{font-weight:600;overflow-wrap:anywhere}
+.pv-act{display:flex;gap:6px;flex-wrap:wrap}
+.pv-cfg{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start}.pv-cfg .qr svg{width:180px;height:180px}
