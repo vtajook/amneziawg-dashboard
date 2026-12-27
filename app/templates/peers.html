@@ -11,6 +11,7 @@
 <div><label>{{ t('plan') }}</label><select name="plan_id">{% if user.role=='admin' or user.price_month or user.price_gb %}<option value="0">{{ t('none') }}</option>{% endif %}{% for p in plans %}<option value="{{ p.id }}">{{ p.name }} — {{ p.days }}d / {{ p.gb if p.gb else t('unlimited') }}{{ 'GB' if p.gb }}{% if user.role!='admin' %} ({{ '{:,}'.format(p.reseller_price) }}){% endif %}</option>{% endfor %}</select></div>
 <div><label>{{ t('cfg_type') }}</label>{{ typesel() }}</div>
 <div><label>{{ t('days') }}{% if user.role=='admin' %} (0 = {{ t('unlimited') }}){% endif %}</label><input type="number" name="days" value="30" min="0"></div>
+<div><label>{{ t('hours') }} (+)</label><input type="number" step="any" name="hours" value="0" min="0"></div>
 <div><label>{{ t('volume_gb') }} (0 = {{ t('unlimited') }})</label><input type="number" step="any" name="gb" value="0" min="0"></div>
 {% if user.role=='admin' %}<div><label>{{ t('count') }}</label><input type="number" name="count" value="1" min="1" max="200"></div>
 <div><label>{{ t('endpoint_override') }}</label><input name="endpoint_override" class="ltr"></div>{% endif %}

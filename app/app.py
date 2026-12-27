@@ -240,15 +240,20 @@ def make_peers(user, form):
     is_test = bool(form.get("test"))
     plan = None
     days, gb = int(form.get("days") or 0), float(form.get("gb") or 0)
+    hours, mb = float(form.get("hours") or 0), float(form.get("mb") or 0)
     pid = int(form.get("plan_id") or 0)
     if pid:
         plan = db.q("SELECT * FROM plans WHERE id=? AND active=1", (pid,), one=True)
         if not plan:
             raise ValueError("plan not found")
         days, gb = plan["days"], plan["gb"]
+        hours, mb = 0, 0
     count = max(1, min(int(form.get("count") or 1), 200)) if adm else 1
     if is_test:
         days, gb, count = int(db.get_setting("test_days", "1")), float(db.get_setting("test_gb", "1")), 1
+        hours, mb = float(db.get_setting("test_hours", "0") or 0), float(db.get_setting("test_mb", "0") or 0)
+        if hours > 0:
+            days = 0
         if not adm:
             used = db.q("SELECT COUNT(*) c FROM peers WHERE owner_id=? AND is_test=1", (user["id"],), one=True)["c"]
             if used >= user["max_tests"]:
@@ -258,9 +263,9 @@ def make_peers(user, form):
         if plan:
             cost = plan["reseller_price"]
         elif user["price_month"] or user["price_gb"]:
-            if not days:
+            if not days and not hours:
                 raise ValueError("days required")
-            cost = core.price_for(user, days, gb)
+            cost = core.price_for(user, max(1, days), (mb / 1024.0) if mb else gb)
         else:
             raise ValueError("price list not set, ask the admin")
     if not adm:
@@ -273,7 +278,8 @@ def make_peers(user, form):
     names = [name] if count == 1 else ["%s-%d" % (name, i + 1) for i in range(count)]
     peers = core.create_peers(iface["id"], names, user["id"], days, gb, bool(form.get("start_on_connect")) and adm,
                               form.get("note", ""), form.get("endpoint_override", "").strip() if adm else "",
-                              plan["id"] if plan else 0, cfg_type=form.get("cfg_type", ""), is_test=1 if is_test else 0)
+                              plan["id"] if plan else 0, cfg_type=form.get("cfg_type", ""), is_test=1 if is_test else 0,
+                              hours=hours, mb=mb)
     for p in peers:
         charge(user, cost, "new %s" % p["name"])
         db.audit(user["username"], "create-test" if is_test else "create", p["name"], p["id"])
@@ -1049,7 +1055,7 @@ def settings():
                 msg(i18n.make_t(g.lang)("saved"))
         elif a == "general" and g.user["role"] == "admin":
             for k in ("panel_title", "public_url", "single_user", "su_ips", "su_window", "su_penalty", "default_lang",
-                      "auto_delete_days", "rate_limit", "test_days", "test_gb", "usage_mode"):
+                      "auto_delete_days", "rate_limit", "test_days", "test_gb", "test_hours", "test_mb", "usage_mode"):
                 if k in f:
                     db.set_setting(k, f[k].strip())
             for k in ("trust_proxy", "hsts"):
@@ -1081,7 +1087,7 @@ def settings():
             return redirect(url_for("settings"))
     s = {k: db.get_setting(k, d) for k, d in (("rate_limit", "300"), ("trust_proxy", "0"), ("hsts", "0"), ("auto_delete_days", "0"),
                                               ("public_url", ""), ("single_user", "off"), ("su_ips", "3"), ("su_window", "600"),
-                                              ("su_penalty", "10,60,360"), ("test_days", "1"), ("test_gb", "1"), ("default_lang", "fa"),
+                                              ("su_penalty", "10,60,360"), ("test_days", "1"), ("test_gb", "1"), ("test_hours", "0"), ("test_mb", "0"), ("default_lang", "fa"),
                                               ("usage_mode", "download"))}
     pend = session.get("totp_pending")
     return render_template("settings.html", s=s, newkey=newkey, totp_on=bool(g.user["totp_secret"]), pend=pend,
@@ -1237,6 +1243,7 @@ def api_create():
     if not iface:
         raise ValueError("no interface")
     form = {"interface_id": iface["id"], "name": str(j.get("name") or "user"), "days": j.get("days") or 0, "gb": j.get("gb") or 0,
+            "hours": j.get("hours") or 0, "mb": j.get("mb") or 0,
             "plan_id": j.get("plan_id") or 0, "count": j.get("count") or 1, "note": str(j.get("note", "")),
             "endpoint_override": str(j.get("endpoint", "")), "cfg_type": str(j.get("type", "")),
             "start_on_connect": "1" if j.get("start_on_connect") else "", "test": "1" if j.get("test") else ""}

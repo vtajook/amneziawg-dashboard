@@ -204,6 +204,9 @@ code=Code
 su_penalty=Penalty ladder in minutes (comma separated)
 test_days=Test account days
 test_gb=Test account volume (GB)
+test_hours=Test account hours (0 = use days)
+test_mb=Test account volume (MB, 0 = use GB)
+hours=Hours
 rate_limit=Requests per minute per IP (0 = off)
 trust_proxy=Behind a proxy / Cloudflare (trust forwarded IP)
 hsts=Send HSTS header (HTTPS only)
@@ -481,6 +484,9 @@ code=کد
 su_penalty=پلکان جریمه به دقیقه (با کاما)
 test_days=روز اکانت تست
 test_gb=حجم اکانت تست (گیگ)
+test_hours=ساعت اکانت تست (۰ = همان روز)
+test_mb=حجم اکانت تست (مگ، ۰ = همان گیگ)
+hours=ساعت
 rate_limit=درخواست در دقیقه برای هر IP (۰ = خاموش)
 trust_proxy=پشت پروکسی / کلودفلر (اعتماد به IP ارسالی)
 hsts=ارسال هدر HSTS (فقط HTTPS)

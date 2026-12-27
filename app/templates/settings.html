@@ -24,6 +24,8 @@ curl -X POST -H "Authorization: Bearer KEY" -d '{"days":30}' {{ base }}/api/v1/p
 <div><label>{{ t('su_penalty') }}</label><input name="su_penalty" value="{{ s.su_penalty }}" class="ltr"></div>
 <div><label>{{ t('test_days') }}</label><input name="test_days" type="number" value="{{ s.test_days }}"></div>
 <div><label>{{ t('test_gb') }}</label><input name="test_gb" type="number" step="any" value="{{ s.test_gb }}"></div>
+<div><label>{{ t('test_hours') }}</label><input name="test_hours" type="number" step="any" min="0" value="{{ s.test_hours }}"></div>
+<div><label>{{ t('test_mb') }}</label><input name="test_mb" type="number" step="any" min="0" value="{{ s.test_mb }}"></div>
 <div><label>{{ t('auto_delete') }}</label><input name="auto_delete_days" type="number" value="{{ s.auto_delete_days }}"></div>
 <div><label>{{ t('rate_limit') }}</label><input name="rate_limit" type="number" value="{{ s.rate_limit }}"></div>
 <div><label>{{ t('usage_mode') }}</label><select name="usage_mode"><option value="download" {{ 'selected' if s.usage_mode=='download' }}>{{ t('usage_download') }}</option><option value="total" {{ 'selected' if s.usage_mode=='total' }}>{{ t('usage_total') }}</option></select></div></div>

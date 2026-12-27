@@ -72,7 +72,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/vtajook/amneziawg-dashboard/ma
 
 | متد | مسیر | توضیح |
 |---|---|---|
-| POST | `/api/v1/peers` | `{"name","days","gb","type":"dns","interface","plan_id","count","endpoint","start_on_connect","note"}` |
+| POST | `/api/v1/peers` | `{"name","days","hours","gb","mb","type":"dns","interface","plan_id","count","endpoint","start_on_connect","note"}` — `hours` و `mb` برای اکانت تست کوتاه (مثلاً `{"days":0,"hours":2,"mb":50}` = دو ساعت، ۵۰ مگ) |
 | GET | `/api/v1/peers/<id\|name\|token>` | اطلاعات، مصرف و کانفیگ |
 | GET | `/api/v1/peers?state=expiring&days=3` | اکانت‌های نزدیک انقضا (برای یادآوری ربات) |
 | POST | `/api/v1/peers/<ref>/renew` | `{"days":30,"gb":0,"reset_usage":true}` یا `plan_id` |

@@ -164,22 +164,32 @@ def _quota(gb):
 
 
 def create_peers(iface_id, names, owner_id, days=0, gb=0, start_on_connect=False, note="",
-                 endpoint_override="", plan_id=0, sync=True, cfg_type="", is_test=0):
+                 endpoint_override="", plan_id=0, sync=True, cfg_type="", is_test=0, hours=0, mb=0):
+    """days + hours = time limit (hours are for short test accounts, e.g. 2h);
+    mb (if > 0) overrides gb for small volumes such as a 50 MB test."""
     iface = db.get_iface(iface_id)
     if not iface:
         raise ValueError("interface not found")
     used = {r["ip"] for r in db.q("SELECT ip FROM peers WHERE interface_id=?", (iface_id,))}
     out, t = [], now()
     days = int(days or 0)
+    try:
+        hours = max(0.0, float(hours or 0))
+    except (TypeError, ValueError):
+        hours = 0.0
+    secs = days * 86400 + int(round(hours * 3600))
+    quota = int(float(mb) * 1048576) if mb and float(mb) > 0 else _quota(gb)
+    if hours and start_on_connect:      # an hour-based account always starts now
+        start_on_connect = False
     for name in names:
         ip = engine.alloc_ip(iface["address"], used)
         used.add(ip)
         priv = engine.gen_private()
         row = dict(interface_id=iface_id, name=name, note=note, owner_id=owner_id, ip=ip, private_key=priv,
                    public_key=engine.pub_from_private(priv), psk=engine.gen_psk(), token=secrets.token_urlsafe(18),
-                   created=t, expire_at=0 if (start_on_connect or not days) else t + days * 86400,
+                   created=t, expire_at=0 if (start_on_connect or not secs) else t + secs,
                    duration_days=days if start_on_connect else 0, start_on_connect=1 if (start_on_connect and days) else 0,
-                   quota_bytes=_quota(gb), endpoint_override=endpoint_override, plan_id=plan_id, cfg_type=cfg_type, is_test=is_test)
+                   quota_bytes=quota, endpoint_override=endpoint_override, plan_id=plan_id, cfg_type=cfg_type, is_test=is_test)
         cols = ",".join(row)
         row["id"] = db.x("INSERT INTO peers(%s) VALUES(%s)" % (cols, ",".join("?" * len(row))), tuple(row.values()))
         out.append(row)
