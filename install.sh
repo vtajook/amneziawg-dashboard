@@ -79,7 +79,22 @@ apt-get install -y git make gcc curl wget ca-certificates iproute2 iptables ipse
 
 # ---------------------------------------------------------------- engine (AmneziaWG userspace)
 if [ "$REBUILD" = 1 ] || ! command -v amneziawg-go >/dev/null; then
-  say "Building amneziawg-go"
+  say "Installing amneziawg-go"
+  case "$(uname -m)" in x86_64) EA=amd64 ;; aarch64) EA=arm64 ;; *) EA="" ;; esac
+  EB="https://github.com/vtajook/amneziawg-dashboard/releases/download/engine-latest"
+  if [ -n "$EA" ] && [ "${AD_BUILD_ENGINE:-0}" != 1 ] \
+     && curl -fsSL --retry 3 --connect-timeout 20 -o /tmp/amneziawg-go "$EB/amneziawg-go-linux-$EA" \
+     && curl -fsSL --retry 3 --connect-timeout 20 -o /tmp/awg-sums "$EB/SHA256SUMS" \
+     && (cd /tmp && grep " amneziawg-go-linux-$EA\$" awg-sums | sed "s/amneziawg-go-linux-$EA/amneziawg-go/" | sha256sum -c --quiet -); then
+    install -m 755 /tmp/amneziawg-go /usr/local/bin/amneziawg-go
+    echo "  prebuilt engine from GitHub ($(curl -fsSL "$EB/REVISION" 2>/dev/null || echo latest))"
+    ENGINE_DONE=1
+  else
+    echo "  no prebuilt engine, building from source"
+    ENGINE_DONE=0
+  fi
+fi
+if [ "${ENGINE_DONE:-1}" = 0 ]; then
   GOOK=0
   if command -v go >/dev/null; then
     gv="$(go version | sed -E 's/.*go1\.([0-9]+).*/\1/')"; [ "${gv:-0}" -ge 21 ] && GOOK=1
@@ -88,7 +103,10 @@ if [ "$REBUILD" = 1 ] || ! command -v amneziawg-go >/dev/null; then
     case "$(uname -m)" in x86_64) GA=amd64 ;; aarch64) GA=arm64 ;; *) echo "unsupported arch"; exit 1 ;; esac
     GOV="$( (curl -fsSL --max-time 15 'https://go.dev/VERSION?m=text' || true) 2>/dev/null | head -1)"; case "$GOV" in go1.*) ;; *) GOV=go1.24.4 ;; esac
     GOT=0
-    for U in "https://go.dev/dl/$GOV.linux-$GA.tar.gz" "https://dl.google.com/go/$GOV.linux-$GA.tar.gz" "https://golang.google.cn/dl/$GOV.linux-$GA.tar.gz"; do
+    # Google blocks some server ranges (403/404): mirrors first-class, Ubuntu's Go as the last resort
+    for U in "https://go.dev/dl/$GOV.linux-$GA.tar.gz" "https://dl.google.com/go/$GOV.linux-$GA.tar.gz" \
+             "https://mirrors.aliyun.com/golang/$GOV.linux-$GA.tar.gz" "https://mirrors.ustc.edu.cn/golang/$GOV.linux-$GA.tar.gz" \
+             "https://golang.google.cn/dl/$GOV.linux-$GA.tar.gz"; do
       echo "  downloading $U"
       if curl -fL --retry 3 --connect-timeout 20 --max-time 600 -o /tmp/go.tgz "$U" && tar -tzf /tmp/go.tgz >/dev/null 2>&1; then GOT=1; break; fi
     done
@@ -100,7 +118,11 @@ if [ "$REBUILD" = 1 ] || ! command -v amneziawg-go >/dev/null; then
       rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz
     fi
   fi
-  export PATH="/usr/local/go/bin:$PATH" GOTOOLCHAIN=auto GOPROXY="https://proxy.golang.org,https://goproxy.io,direct"
+  # module/toolchain downloads: try the public mirrors on ANY error ("|"), not only 404 (","),
+  # because proxy.golang.org answers 403 to blocked ranges; checksums via the mirror too
+  export PATH="/usr/local/go/bin:$PATH" GOTOOLCHAIN=auto \
+         GOPROXY="https://goproxy.cn|https://goproxy.io|https://proxy.golang.org|direct" \
+         GOSUMDB="sum.golang.org https://goproxy.cn/sumdb/sum.golang.org"
   echo "  $(go version)"
   rm -rf /usr/local/src/amneziawg-go
   git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-go /usr/local/src/amneziawg-go
