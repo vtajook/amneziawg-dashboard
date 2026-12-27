@@ -10,6 +10,21 @@ trap 'rc=$?; echo; echo "!! install stopped (exit $rc) at line $LINENO: $BASH_CO
 
 REPO="${AD_REPO:-https://github.com/vtajook/amneziawg-dashboard.git}"
 DIR=/opt/amnezia-dashboard
+rm -f /tmp/awg-build.log
+
+# Always run the newest installer: the raw.githubusercontent copy can be minutes old (CDN cache),
+# so fetch the repository with git and re-run its install.sh if it differs from this one.
+if [ -z "${AD_REEXEC:-}" ] && [ "$(id -u)" = 0 ] && command -v git >/dev/null 2>&1; then
+  mkdir -p "$DIR"
+  if [ -d "$DIR/.repo/.git" ]; then
+    git -C "$DIR/.repo" fetch -q --depth 1 origin main >/dev/null 2>&1 && git -C "$DIR/.repo" reset -q --hard FETCH_HEAD >/dev/null 2>&1 || true
+  else
+    rm -rf "$DIR/.repo"; git clone -q --depth 1 "$REPO" "$DIR/.repo" >/dev/null 2>&1 || true
+  fi
+  if [ -f "$DIR/.repo/install.sh" ] && [ -r "$0" ] && ! cmp -s "$0" "$DIR/.repo/install.sh"; then
+    AD_REEXEC=1 exec bash "$DIR/.repo/install.sh" "$@"
+  fi
+fi
 PORT="${AD_PORT:-8090}"
 ENGINE_ONLY=0; REBUILD=0; UPDATE=0; NODE=0; NODE_PORT=8787; NODE_TOKEN=""; DOMAIN=""; ADMIN_USER=""; ADMIN_PASS=""; TUNE_ONLY=0; PANEL=0
 ARGC=$#
@@ -47,14 +62,14 @@ if [ "$ARGC" = 0 ] && [ -r /dev/tty ]; then
     1) PANEL=1
        while :; do
          read -rp "  Domain for HTTPS (empty = no HTTPS, use IP): " DOMAIN </dev/tty
-         DOMAIN="$(echo "$DOMAIN" | tr -d '[:space:]')"
+         DOMAIN="$(printf '%s' "$DOMAIN" | LC_ALL=C tr -cd 'A-Za-z0-9.-' | tr 'A-Z' 'a-z')"   # drops spaces, line breaks and invisible RTL marks
          [ -z "$DOMAIN" ] && break
-         echo "$DOMAIN" | grep -Eq '^([A-Za-z0-9-]+\.)+[A-Za-z]{2,}$' && break
+         grep -Eq '^([a-z0-9-]+\.)+[a-z]{2,}$' <<<"$DOMAIN" && break
          echo "  not a domain name, try again (example: panel.example.com)"
        done
        DEFP=8090; [ -n "$DOMAIN" ] && DEFP=443
        while :; do
-         read -rp "  Panel port [$DEFP]: " P </dev/tty; P="$(echo "$P" | tr -d '[:space:]')"; PORT="${P:-$DEFP}"
+         read -rp "  Panel port [$DEFP]: " P </dev/tty; P="$(printf '%s' "$P" | LC_ALL=C tr -cd '0-9')"; PORT="${P:-$DEFP}"
          case "$PORT" in *[!0-9]*|'') echo "  the port must be a number" ;; *) [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] && break; echo "  port 1-65535" ;; esac
        done
        read -rp "  Admin username [admin]: " ADMIN_USER </dev/tty; ADMIN_USER="${ADMIN_USER:-admin}"
@@ -244,7 +259,7 @@ systemctl daemon-reload
 get_src() {  # sets SRC to a directory that contains app/, agent/, requirements.txt, install.sh
   if [ -f "$SRC_DIR/app/app.py" ] && [ "$SRC_DIR" != "$DIR" ]; then SRC="$SRC_DIR"; return; fi
   mkdir -p "$DIR"
-  if [ -d "$DIR/.repo/.git" ]; then git -C "$DIR/.repo" pull --ff-only
+  if [ -d "$DIR/.repo/.git" ]; then git -C "$DIR/.repo" fetch -q --depth 1 origin main && git -C "$DIR/.repo" reset -q --hard FETCH_HEAD
   else rm -rf "$DIR/.repo"; git clone --depth 1 "$REPO" "$DIR/.repo"; fi
   SRC="$DIR/.repo"
 }
@@ -291,7 +306,7 @@ WantedBy=multi-user.target
 EOF
   systemctl daemon-reload; systemctl enable --now amnezia-node; systemctl restart amnezia-node
   run_tune
-  if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow "$NODE_PORT/tcp" >/dev/null || true; ufw allow 443/udp >/dev/null || true; fi
+  if command -v ufw >/dev/null && grep -q active <<<"$(ufw status 2>/dev/null)"; then ufw allow "$NODE_PORT/tcp" >/dev/null || true; ufw allow 443/udp >/dev/null || true; fi
   IP="$(curl -4s --max-time 5 ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')"
   FP="$(openssl x509 -in "$ND/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
   say "Node ready. Add it in the panel: Nodes -> Add node"
@@ -339,7 +354,7 @@ if [ -n "$DOMAIN" ] && [ "$UPDATE" = 0 ]; then
   fi
   apt-get install -y certbot >/dev/null
   systemctl stop amnezia-dashboard 2>/dev/null || true
-  if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null || true; fi
+  if command -v ufw >/dev/null && grep -q active <<<"$(ufw status 2>/dev/null)"; then ufw allow 80/tcp >/dev/null || true; fi
   if certbot certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email -d "$DOMAIN" --keep-until-expiring; then
     LE=/etc/letsencrypt/live/$DOMAIN
     sed -i "s#^TLS_ARGS=.*#TLS_ARGS=--certfile $LE/fullchain.pem --keyfile $LE/privkey.pem#" /etc/amnezia-dashboard.env
@@ -392,7 +407,7 @@ esac
 EOF
 chmod +x /usr/local/bin/amnezia-dashboard
 
-if command -v ufw >/dev/null && ufw status | grep -q active; then
+if command -v ufw >/dev/null && grep -q active <<<"$(ufw status 2>/dev/null)"; then
   ufw allow "$PORT/tcp" >/dev/null || true
   for p in 443 53 3478; do ufw allow "$p/udp" >/dev/null || true; done
 fi
@@ -411,6 +426,10 @@ systemctl enable --now amnezia-dashboard
 systemctl restart amnezia-dashboard
 SCHEME=http; grep -q '^TLS_ARGS=--certfile' /etc/amnezia-dashboard.env && SCHEME=https
 ok=0; for _ in $(seq 1 25); do sleep 1; if curl -kfs -o /dev/null "$SCHEME://127.0.0.1:$PORT/login"; then ok=1; break; fi; done
+if [ "$ok" = 0 ] && [ "$UPDATE" = 0 ]; then
+  echo "!! The panel did not answer on port $PORT. Last log lines:"
+  journalctl -u amnezia-dashboard -n 25 --no-pager 2>/dev/null || true
+fi
 if [ "$ok" = 0 ] && [ "$UPDATE" = 1 ]; then
   LAST="$(ls -1t "$DIR"/backups/app-*.tgz 2>/dev/null | head -n1 || true)"
   if [ -n "$LAST" ]; then echo "Health check failed, rolling back to $LAST"; rm -rf "$DIR/app"; tar -xzf "$LAST" -C "$DIR"; systemctl restart amnezia-dashboard; fi
