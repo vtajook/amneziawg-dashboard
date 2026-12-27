@@ -55,6 +55,16 @@ def save(enabled, mode, tiers):
     return settings()
 
 
+_gq = {"ts": 0, "ids": set()}
+
+
+def _group_has_quota(sid):
+    """Multi-location subscriptions with a shared volume count as volume plans."""
+    if time.time() - _gq["ts"] > 30:
+        _gq.update(ts=time.time(), ids={r["id"] for r in db.q("SELECT id FROM subs WHERE quota_bytes>0")})
+    return sid in _gq["ids"]
+
+
 def rate_for(used_bytes, mult, tiers):
     rate = None
     for t in tiers:
@@ -161,6 +171,8 @@ def tick(force=False):
             for p in db.q("SELECT * FROM peers WHERE interface_id=?", (iface["id"],)):
                 if core.peer_state(p, t) != "active":
                     continue
+                if p["quota_bytes"] or (p.get("sub_id") and _group_has_quota(p["sub_id"])):
+                    continue          # volume plans are never speed-limited, only unlimited ones
                 u = core.used(p)
                 if s["mode"] == "plan":
                     anchor = _anchor(p)
