@@ -45,9 +45,18 @@ if [ "$ARGC" = 0 ] && [ -r /dev/tty ]; then
   read -rp "  Choose [1-6]: " CH </dev/tty
   case "$CH" in
     1) PANEL=1
-       read -rp "  Domain for HTTPS (empty = no HTTPS, use IP): " DOMAIN </dev/tty
+       while :; do
+         read -rp "  Domain for HTTPS (empty = no HTTPS, use IP): " DOMAIN </dev/tty
+         DOMAIN="$(echo "$DOMAIN" | tr -d '[:space:]')"
+         [ -z "$DOMAIN" ] && break
+         echo "$DOMAIN" | grep -Eq '^([A-Za-z0-9-]+\.)+[A-Za-z]{2,}$' && break
+         echo "  not a domain name, try again (example: panel.example.com)"
+       done
        DEFP=8090; [ -n "$DOMAIN" ] && DEFP=443
-       read -rp "  Panel port [$DEFP]: " P </dev/tty; PORT="${P:-$DEFP}"
+       while :; do
+         read -rp "  Panel port [$DEFP]: " P </dev/tty; P="$(echo "$P" | tr -d '[:space:]')"; PORT="${P:-$DEFP}"
+         case "$PORT" in *[!0-9]*|'') echo "  the port must be a number" ;; *) [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] && break; echo "  port 1-65535" ;; esac
+       done
        read -rp "  Admin username [admin]: " ADMIN_USER </dev/tty; ADMIN_USER="${ADMIN_USER:-admin}"
        read -rsp "  Admin password (empty = random): " ADMIN_PASS </dev/tty; echo ;;
     2) NODE=1 ;;
