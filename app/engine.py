@@ -226,8 +226,9 @@ def _rules(iface, op):
     out = iface["out_iface"] or "eth0"
     net = str(ipaddress.ip_interface(iface["address"]).network)
     cmds = [
-        "iptables -%s FORWARD -i %%i -j ACCEPT" % op,
-        "iptables -%s FORWARD -o %%i -j ACCEPT" % op,
+        # -I: put the accept rules first, before ufw/docker chains that would drop forwarded traffic
+        "iptables -%s FORWARD -i %%i -j ACCEPT" % ("I" if op == "A" else op),
+        "iptables -%s FORWARD -o %%i -j ACCEPT" % ("I" if op == "A" else op),
         "iptables -t nat -%s POSTROUTING -s %s -o %s -j MASQUERADE" % (op, net, out),
         # TCP inside the tunnel uses a segment size that fits the tunnel MTU (no stalls on big downloads)
         "iptables -t mangle -%s FORWARD -i %%i -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu" % op,
