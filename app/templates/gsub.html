@@ -12,6 +12,6 @@
 <div class="card mut">{{ t('sub_install') }}<br>{{ t('sub_import') }}<br>{{ t('sub_connect') }}</div>
 {% for it in items %}{% if it.conf %}<div class="card" style="text-align:center"><b>{% if it.node %}{{ it.node }} / {% endif %}{{ it.name }}</b>
 {% if it.qr %}<div class="qr" style="margin-top:8px">{{ it.qr|safe }}</div>{% endif %}
-<p><a class="btn" href="/c/{{ it.token }}">{{ t('download') }} .conf</a> <button class="btn g" data-copy="#cfg{{ loop.index }}">{{ t('copy') }}</button></p>
+<p><a class="btn" href="/c/{{ it.token }}" download>{{ t('download') }} .conf</a> <button class="btn g" data-copy="#cfg{{ loop.index }}">{{ t('copy') }}</button></p>
 <pre class="conf" id="cfg{{ loop.index }}" style="text-align:left;max-height:120px">{{ it.conf }}</pre></div>{% endif %}{% endfor %}
 </div></body></html>

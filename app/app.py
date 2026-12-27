@@ -865,7 +865,10 @@ def conf_download(token):
     conf = engine.render_client_conf(db.get_iface(p["interface_id"]), p)
     if not conf:
         abort(404)
-    return Response(conf, mimetype="text/plain", headers={"Content-Disposition": 'attachment; filename="%s.conf"' % re.sub(r"[^\w.-]", "_", p["name"])})
+    # octet-stream: with text/plain Android browsers save it as name.conf.txt and the app will not import it
+    fn = re.sub(r"[^\w.-]", "_", p["name"]) + ".conf"
+    return Response(conf, mimetype="application/octet-stream",
+                    headers={"Content-Disposition": 'attachment; filename="%s"; filename*=UTF-8\'\'%s' % (fn, fn)})
 
 
 @app.route("/c/<token>/qr")

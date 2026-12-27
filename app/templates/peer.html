@@ -21,7 +21,7 @@
 <div class="mut" style="font-size:12px;margin-top:6px">{{ t('type_hint') }}</div>
 <div class="row" style="margin-top:14px"><div>{% if qr %}<div class="qr">{{ qr|safe }}</div>{% endif %}</div>
 <div><pre class="conf" id="cfg">{{ conf }}</pre>
-<p><button class="btn s" data-copy="#cfg">{{ t('copy') }}</button> <a class="btn s g" href="/c/{{ p.token }}">{{ t('download') }}</a></p>
+<p><button class="btn s" data-copy="#cfg">{{ t('copy') }}</button> <a class="btn s g" href="/c/{{ p.token }}" download>{{ t('download') }}</a></p>
 <label>{{ t('open_link') }}</label><div style="display:flex;gap:6px"><input id="lnk" readonly class="ltr" value="{{ link }}"><button class="btn s" type="button" data-copy="#lnk">{{ t('copy') }}</button></div></div></div>
 {% else %}<p class="mut">{{ t('no_config') }}</p>{% endif %}</div>
 

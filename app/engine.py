@@ -89,7 +89,8 @@ def gen_params(profile="v31"):
             break
     p["S1"], p["S2"] = s1, s2
     if profile == "v31":
-        p["S3"], p["S4"] = r.randint(8, 32), r.randint(4, 16)
+        # header protection needs every S >= 12 (nonce size), else the engine/app refuses the config
+        p["S3"], p["S4"] = r.randint(16, 40), r.randint(12, 24)
     hs = set()
     while len(hs) < 4:
         hs.add(r.randint(5, 2 ** 31 - 1))
@@ -114,6 +115,34 @@ PARAM_ORDER = ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "
                "HeaderProtectionKey", "ContentPaddingAddition", "RekeyAfterTime", "RekeyTimeout",
                "RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "RandomTrailers",
                "DisableCookies"]
+
+
+HP_MIN_PAD = 12   # amneziawg-go: "S%d must be at least 12 to use header protection"
+
+
+def fix_params(params):
+    """Repair params the engine would reject. Returns True if something changed."""
+    changed = False
+    if params.get("HeaderProtectionKey"):
+        r = random.SystemRandom()
+        for k in ("S1", "S2", "S3", "S4"):
+            try:
+                v = int(params.get(k, 0))
+            except (TypeError, ValueError):
+                v = 0
+            if v < HP_MIN_PAD:
+                params[k] = r.randint(HP_MIN_PAD, 24)
+                changed = True
+        if int(params["S1"]) + 56 == int(params["S2"]):
+            params["S2"] = int(params["S2"]) + 1
+            changed = True
+    try:
+        if int(params.get("Jmin", 0)) > int(params.get("Jmax", 0)):
+            params["Jmin"], params["Jmax"] = params["Jmax"], params["Jmin"]
+            changed = True
+    except (TypeError, ValueError):
+        pass
+    return changed
 
 
 def params_lines(params):

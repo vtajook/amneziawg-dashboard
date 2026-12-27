@@ -14,6 +14,6 @@
 {% if p.state!='active' %}<div class="flash err">{{ t('sub_expired') }}</div>{% endif %}
 {% if conf %}<div class="card" style="text-align:center"><p class="mut" style="text-align:start">{{ t('sub_install') }}<br>{{ t('sub_import') }}<br>{{ t('sub_connect') }}</p>
 {% if qr %}<div class="qr">{{ qr|safe }}</div>{% endif %}
-<p><a class="btn" href="/c/{{ token }}">{{ t('download') }} .conf</a> <button class="btn g" data-copy="#cfg">{{ t('copy') }}</button></p>
+<p><a class="btn" href="/c/{{ token }}" download>{{ t('download') }} .conf</a> <button class="btn g" data-copy="#cfg">{{ t('copy') }}</button></p>
 <pre class="conf" id="cfg" style="text-align:left;max-height:140px">{{ conf }}</pre></div>{% endif %}
 </div></body></html>

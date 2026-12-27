@@ -547,10 +547,33 @@ def _loop():
         time.sleep(int(os.environ.get("AD_INTERVAL", "10")))
 
 
+def repair_params():
+    """Interfaces made by older versions could carry S3/S4 below 12 with header protection,
+    which every AmneziaWG engine and app refuses (client error: wgTurnOn -1). Fix and restart."""
+    import json
+    for i in db.all_ifaces():
+        params = i["params"]
+        if not isinstance(params, dict):
+            try:
+                params = json.loads(params or "{}")
+            except ValueError:
+                continue
+        params = dict(params)
+        if engine.fix_params(params):
+            db.x("UPDATE interfaces SET params=? WHERE id=?", (json.dumps(params), i["id"]))
+            print("repaired obfuscation params of", i["name"], flush=True)
+            try:
+                sync_iface(i["id"])
+                engine.restart(db.get_iface(i["id"]))
+            except Exception as e:
+                print("repair restart failed:", i["name"], e, flush=True)
+
+
 def start_monitor():
     global _monitor_started
     if not _monitor_started:
         _monitor_started = True
+        threading.Thread(target=repair_params, daemon=True).start()
         threading.Thread(target=_loop, daemon=True).start()
         import bot
         bot.start()
