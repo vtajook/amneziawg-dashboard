@@ -158,7 +158,8 @@ AWGQ="$(command -v awg-quick)"; AWG="$(command -v awg)"
 # AD_ENGINE=userspace skips it. If the module cannot be built, or cannot run the obfuscation
 # settings the panel uses, awg-quick falls back to amneziawg-go by itself.
 kernel_selftest() {
-  modprobe amneziawg 2>>/tmp/awg-kmod.log || { echo "selftest: modprobe failed" >>/tmp/awg-kmod.log; return 1; }
+  rm -f /etc/modprobe.d/amneziawg-off.conf
+  local e; e="$(modprobe amneziawg 2>&1)" || { echo "selftest: modprobe failed: $(echo "$e" | tail -n1) | $(dmesg 2>/dev/null | grep -i amneziawg | tail -n1)" >>/tmp/awg-kmod.log; return 1; }
   ip link del awgselftest 2>/dev/null || true
   ip link add awgselftest type amneziawg 2>>/tmp/awg-kmod.log || { echo "selftest: ip link add failed" >>/tmp/awg-kmod.log; return 1; }
   K="$(awg genkey)"; HK="$(head -c 32 /dev/urandom | base64)"
@@ -371,7 +372,8 @@ if [ -n "$DOMAIN" ] && [ "$UPDATE" = 0 ]; then
     echo "Could not get a certificate (is $DOMAIN pointing to this server and port 80 open?). Continuing with plain HTTP."
   fi
 fi
-. /etc/amnezia-dashboard.env
+# read PORT only (TLS_ARGS has spaces; sourcing the file would try to run the certificate path)
+P_ENV="$(sed -n 's/^PORT=//p' /etc/amnezia-dashboard.env | tail -n1)"; PORT="${P_ENV:-$PORT}"
 
 cat > /etc/systemd/system/amnezia-dashboard.service <<EOF
 [Unit]
