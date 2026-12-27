@@ -143,9 +143,9 @@ AWGQ="$(command -v awg-quick)"; AWG="$(command -v awg)"
 # AD_ENGINE=userspace skips it. If the module cannot be built, or cannot run the obfuscation
 # settings the panel uses, awg-quick falls back to amneziawg-go by itself.
 kernel_selftest() {
-  modprobe amneziawg 2>/dev/null || return 1
+  modprobe amneziawg 2>>/tmp/awg-kmod.log || { echo "selftest: modprobe failed" >>/tmp/awg-kmod.log; return 1; }
   ip link del awgselftest 2>/dev/null || true
-  ip link add awgselftest type amneziawg 2>/dev/null || return 1
+  ip link add awgselftest type amneziawg 2>>/tmp/awg-kmod.log || { echo "selftest: ip link add failed" >>/tmp/awg-kmod.log; return 1; }
   K="$(awg genkey)"; HK="$(head -c 32 /dev/urandom | base64)"
   cat > /tmp/awgselftest.conf <<CONF
 [Interface]
@@ -174,7 +174,8 @@ DisableCookies = off
 I1 = <b 0x000100002112a442><r 12>
 CONF
   local ok=0
-  awg setconf awgselftest /tmp/awgselftest.conf >/dev/null 2>&1 && ok=1
+  awg setconf awgselftest /tmp/awgselftest.conf >>/tmp/awg-kmod.log 2>&1 && ok=1
+  [ "$ok" = 1 ] || echo "selftest: the kernel module refused the panel's obfuscation settings (see above)" >>/tmp/awg-kmod.log
   ip link del awgselftest 2>/dev/null || true
   rm -f /tmp/awgselftest.conf
   [ "$ok" = 1 ]
@@ -203,7 +204,7 @@ if [ "${AD_ENGINE:-auto}" != userspace ] && modinfo amneziawg >/dev/null 2>&1; t
     ENGINE=kernel
     echo amneziawg > /etc/modules-load.d/amneziawg.conf
   else
-    echo "Kernel module cannot run the panel's settings, using amneziawg-go (userspace)."
+    echo "Kernel module not usable here, using amneziawg-go (userspace). Why: $(grep '^selftest:' /tmp/awg-kmod.log | tail -1 | cut -d: -f2-)"
     rmmod amneziawg 2>/dev/null || true
     echo "blacklist amneziawg" > /etc/modprobe.d/amneziawg-off.conf
     rm -f /etc/modules-load.d/amneziawg.conf
@@ -321,7 +322,7 @@ python3 -m venv "$DIR/venv"
 [ -f /etc/amnezia-dashboard.env ] || echo "PORT=$PORT" > /etc/amnezia-dashboard.env
 [ "$UPDATE" = 1 ] || sed -i "s/^PORT=.*/PORT=$PORT/" /etc/amnezia-dashboard.env
 grep -q '^TLS_ARGS=' /etc/amnezia-dashboard.env || echo 'TLS_ARGS=' >> /etc/amnezia-dashboard.env
-port_user() { ss -ltnpH "sport = :$1" 2>/dev/null | grep -v gunicorn | sed -n 's/.*users:((\("[^"]*"\).*/\1/p' | head -1; }
+port_user() { { ss -ltnpH "sport = :$1" 2>/dev/null | grep -v gunicorn | sed -n 's/.*users:((\("[^"]*"\).*/\1/p' | head -1; } || true; }
 if [ "$UPDATE" = 0 ]; then
   U="$(port_user "$PORT")"
   if [ -n "$U" ]; then
